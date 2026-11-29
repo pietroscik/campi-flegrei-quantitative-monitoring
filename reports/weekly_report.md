@@ -1,12 +1,12 @@
 # Report di Monitoraggio Sismico - Campi Flegrei
-**Data di riferimento:** 2026-11-07
+**Data di riferimento:** 2026-11-14
 
 ## Sintesi Esecutiva
-L'attività sismica nella caldera dei Campi Flegrei mostra attualmente un Indice di Unrest multi-segnale pari a **0.01**, corrispondente a uno stato **NORMAL**. 
+L'attività sismica nella caldera dei Campi Flegrei mostra attualmente un Indice di Unrest multi-segnale pari a **0.04**, corrispondente a uno stato **NORMAL**. 
 
 ## 1. Sismicità e Previsioni a Breve Termine (AI)
 - **Trend Attuale**: I tassi di sismicità giornalieri rientrano nella baseline attesa.
-- **Previsione**: La rete neurale LSTM prevede per i prossimi 7 giorni un tasso sismico compreso tra **0.1 e 0.4 eventi/giorno**. Non si attendono sciami di forte intensità a brevissimo termine.
+- **Previsione**: La rete neurale LSTM prevede per i prossimi 7 giorni un tasso sismico compreso tra **1.0 e 1.6 eventi/giorno**. Non si attendono sciami di forte intensità a brevissimo termine.
 
 ## 2. Early Warning System Multi-Segnale
 - **Ultimo Allarme Registrato**: 2026-08-15.
