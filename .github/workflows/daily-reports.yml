@@ -8,6 +8,12 @@ on:
 
 permissions:
   contents: write
+  issues: write
+
+# Evita run sovrapposti se uno impiega piu' del previsto
+concurrency:
+  group: daily-reports
+  cancel-in-progress: false
 
 env:
   # Branch su cui committare i report rigenerati. Se main e' protetto,
@@ -34,9 +40,16 @@ jobs:
       - name: Create data directories
         run: mkdir -p data/processed data/raw
 
-      # Scarica il catalogo INGV fino a oggi e rigenera tutte le analisi
+      # Scarica il catalogo INGV fino a oggi e rigenera tutte le analisi.
+      # run_pipeline.py esce con codice 0 anche su errore interno:
+      # il log viene quindi controllato esplicitamente.
       - name: Run pipeline (fresh INGV data)
-        run: python run_pipeline.py
+        run: |
+          python run_pipeline.py 2>&1 | tee pipeline.log
+          if grep -q "PIPELINE FAILED" pipeline.log; then
+            echo "::error::Pipeline interna fallita, vedi pipeline.log nel log del run"
+            exit 1
+          fi
 
       - name: Regenerate reports and figures
         run: |
@@ -48,6 +61,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin ${{ env.TARGET_BRANCH }}
           git add reports figures results
           if git diff --cached --quiet; then
             echo "Nessun aggiornamento nei report da committare"
@@ -55,3 +69,17 @@ jobs:
             git commit -m "chore: auto-regenera report e figure [skip ci]"
             git push origin ${{ env.TARGET_BRANCH }}
           fi
+
+      # Notifica su fallimento: apre una issue (fallback senza label se non esiste)
+      - name: Notify on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BODY="Run fallito: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "Daily Reports fallito (run ${{ github.run_id }})" \
+            --body "$BODY" --label "automation" 2>/dev/null \
+          || gh issue create --repo "$GITHUB_REPOSITORY" \
+               --title "Daily Reports fallito (run ${{ github.run_id }})" \
+               --body "$BODY"
