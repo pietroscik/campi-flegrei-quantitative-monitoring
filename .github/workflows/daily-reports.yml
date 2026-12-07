@@ -29,6 +29,9 @@ jobs:
           ref: ${{ env.TARGET_BRANCH }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Sync with target branch
+        run: git pull --rebase origin ${{ env.TARGET_BRANCH }}
+
       - name: Set up Python
         uses: actions/setup-python@v4
         with:
@@ -61,7 +64,6 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git pull --rebase origin ${{ env.TARGET_BRANCH }}
           git add reports figures results
           if git diff --cached --quiet; then
             echo "Nessun aggiornamento nei report da committare"
