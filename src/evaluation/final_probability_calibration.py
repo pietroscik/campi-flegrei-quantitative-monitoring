@@ -4,7 +4,7 @@ from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import brier_score_loss
 
 # =========================
-# LOAD PREDICTIONS
+# LOAD PREDICTIONS (p_event = full model; p_event_oof = out-of-fold on train)
 # =========================
 
 df = pd.read_csv("data/processed/probabilistic_risk_score.csv")
@@ -14,28 +14,33 @@ etas = pd.read_csv("data/processed/etas_output.csv")
 etas["time"] = pd.to_datetime(etas["time"])
 
 # =========================
-# GROUND TRUTH (7-day horizon)
-# (etichetta = target di previsione; non e' una feature)
+# GROUND TRUTH (7-day horizon) + right-censoring exclusion
 # =========================
+
+window_days = 7
+horizon = pd.Timedelta(days=window_days)
+catalog_end = etas["time"].max()
 
 event_times = etas[etas["magnitude"] >= 1.5]["time"]
 
 def label_event(t):
-    return np.any((event_times > t) & (event_times <= t + pd.Timedelta(days=7)))
+    return np.any((event_times > t) & (event_times <= t + horizon))
 
 df["event"] = df["time"].apply(label_event).astype(int)
+df["censored"] = (df["time"] > catalog_end - horizon).astype(int)
 df = df.sort_values("time").reset_index(drop=True)
+print(f"Right-censored rows excluded: {int(df['censored'].sum())} (catalog end {catalog_end})")
 
 # =========================
-# CAUSAL TIME SPLIT (same 80/20 as the risk model)
+# CAUSAL TIME SPLIT (same 80/20 as the risk model), censored excluded
 # =========================
 
 TRAIN_FRAC = 0.8
 split_idx = int(TRAIN_FRAC * len(df))
-train_mask = df.index < split_idx
-test_mask = ~train_mask
+train_mask = (df.index < split_idx) & (df["censored"] == 0)
+test_mask = (df.index >= split_idx) & (df["censored"] == 0)
 print(f"Calibration train/test cutoff (time): {df['time'].iloc[split_idx - 1]} "
-      f"(train={train_mask.sum()}, test={test_mask.sum()})")
+      f"(train={int(train_mask.sum())}, test={int(test_mask.sum())})")
 
 # =========================
 # RAW PROBABILITY
@@ -45,16 +50,22 @@ p_raw = df["p_event"].values
 y = df["event"].values
 
 # =========================
-# ISOTONIC CALIBRATION (fit on TRAIN only -> no in-sample calibration)
+# ISOTONIC CALIBRATION fit on OUT-OF-FOLD train probabilities only
+# (avoids calibrating on optimistic in-sample predictions)
 # =========================
 
+cal_mask = train_mask & df["p_event_oof"].notna().values
+if cal_mask.sum() < 10:
+    raise RuntimeError("Not enough OOF train rows to fit the calibrator (need >= 10)")
+
 iso = IsotonicRegression(out_of_bounds="clip")
-iso.fit(p_raw[train_mask], y[train_mask])
+iso.fit(df.loc[cal_mask, "p_event_oof"], y[cal_mask])
+print(f"Isotonic calibrator fit on {int(cal_mask.sum())} out-of-fold train rows")
 
 df["p_calibrated"] = iso.transform(p_raw)
 
 # =========================
-# METRICS BEFORE / AFTER (computed on TEST only -> out-of-sample)
+# METRICS BEFORE / AFTER (TEST only, censored excluded -> out-of-sample)
 # =========================
 
 if test_mask.sum() > 0:
@@ -74,10 +85,10 @@ print("Brier calibrated (test):", brier_cal)
 print("\n=== DISTRIBUTION SHIFT ===")
 print("Mean raw prob:", p_raw.mean())
 print("Mean calibrated prob:", df["p_calibrated"].mean())
-print("Observed event rate:", y.mean())
+print("Observed event rate (non-censored):", y[df["censored"] == 0].mean())
 
 # =========================
-# HIGH RISK CHECK (threshold from TRAIN only)
+# HIGH RISK CHECK (threshold from TRAIN, non-censored only)
 # =========================
 
 thr = np.quantile(df.loc[train_mask, "p_calibrated"], 0.95)

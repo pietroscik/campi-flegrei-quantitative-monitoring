@@ -1,6 +1,8 @@
 import pandas as pd
 import numpy as np
 
+from src.evaluation.causal_signals import causal_change_score, align_asof
+
 # =========================
 # LOAD CALIBRATED DATA
 # =========================
@@ -9,24 +11,20 @@ df = pd.read_csv("data/processed/probabilistic_risk_score_calibrated.csv")
 df["time"] = pd.to_datetime(df["time"])
 
 unrest = pd.read_csv("data/processed/unrest_index.csv")
-unrest["time"] = pd.to_datetime(unrest["time"])
-
 dl = pd.read_csv("data/processed/dl_anomalies.csv")
-dl["time"] = pd.to_datetime(dl["time"])
-
-cp = pd.read_csv("data/processed/changepoint_output.csv")
-cp["time"] = pd.to_datetime(cp["time"])
 
 # =========================
-# MERGE SIGNALS
+# MERGE SIGNALS with explicit alignment (merge_asof + coverage check, fail-closed)
 # =========================
 
-df = df.merge(unrest[["time", "unrest_index"]], on="time", how="left")
-df = df.merge(dl[["time", "dl_is_anomaly"]], on="time", how="left")
-df = df.merge(cp[["time", "changepoint"]], on="time", how="left")
+df, cov_unrest = align_asof(df, unrest, on="time", cols=["unrest_index"],
+                            tolerance="7D", min_coverage=0.5)
+df, cov_dl = align_asof(df, dl, on="time", cols=["dl_is_anomaly"],
+                        tolerance="7D", min_coverage=0.5)
 
-df = df.fillna(0)
-df = df.sort_values("time").reset_index(drop=True)
+# Causal changepoint proxy (expanding window only) - the retrospective
+# changepoint_output.csv is intentionally not used as a signal here.
+df["changepoint"] = causal_change_score(df["time"], df["unrest_index"]).values
 
 # =========================
 # TREND COMPUTATION (uses only past values -> causal)

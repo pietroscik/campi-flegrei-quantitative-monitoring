@@ -43,7 +43,9 @@ def _check_risk_inputs(run_start):
         "data/processed/unrest_index.csv": ["time", "unrest_index"],
         "data/processed/etas_output.csv": ["time", "magnitude"],
         "data/processed/dl_anomalies.csv": ["time", "dl_is_anomaly"],
-        "data/processed/changepoint_output.csv": ["time", "changepoint"],
+        # changepoint_output.csv non e' più input della catena di rischio:
+        # e' retrospettivo (CUSUM/PELT su tutta la serie) e viene sostituito
+        # dal segnale causale in src/evaluation/causal_signals.py
     }
     problems = []
     for path, cols in required.items():
