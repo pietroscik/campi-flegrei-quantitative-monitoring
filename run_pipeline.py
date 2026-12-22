@@ -5,6 +5,7 @@ os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
 
 import logging
+import time
 import traceback
 import yaml
 import pandas as pd
@@ -35,8 +36,36 @@ from datetime import datetime, timedelta
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
+def _check_risk_inputs(run_start):
+    """Precondizioni fail-closed per lo step 9.5: ogni input deve esistere,
+    essere non vuoto, avere lo schema atteso ed essere fresco (prodotto in questo run)."""
+    required = {
+        "data/processed/unrest_index.csv": ["time", "unrest_index"],
+        "data/processed/etas_output.csv": ["time", "magnitude"],
+        "data/processed/dl_anomalies.csv": ["time", "dl_is_anomaly"],
+        "data/processed/changepoint_output.csv": ["time", "changepoint"],
+    }
+    problems = []
+    for path, cols in required.items():
+        if not os.path.exists(path):
+            problems.append(f"{path} mancante")
+            continue
+        df_in = pd.read_csv(path)
+        if df_in.empty:
+            problems.append(f"{path} vuoto")
+            continue
+        missing_cols = [c for c in cols if c not in df_in.columns]
+        if missing_cols:
+            problems.append(f"{path} colonne mancanti: {missing_cols}")
+            continue
+        if os.path.getmtime(path) < run_start:
+            problems.append(f"{path} non fresco (mtime prima dell'avvio del run)")
+    if problems:
+        raise RuntimeError("Step 9.5 input non validi (fail-closed): " + "; ".join(problems))
+
 def pipeline():
     logging.info("[PIPELINE START]")
+    run_start = time.time()
 
     # Assicurati che le cartelle di output esistano
     os.makedirs("data/raw", exist_ok=True)
@@ -142,16 +171,15 @@ def pipeline():
 
         # 9.5. RISK FACTORS (probabilistic risk score + operational alert system)
         # Nota: richiede changepoint_output.csv (step 9), quindi gira dopo il modeling.
-        if MODELING_AVAILABLE:
-            logging.info("Step 9.5: Risk Factors (probabilistic score & operational alerts)...")
-            for mod in [
-                "src.evaluation.probabilistic_early_warning",   # -> probabilistic_risk_score.csv
-                "src.evaluation.final_probability_calibration",  # -> probabilistic_risk_score_calibrated.csv
-                "src.evaluation.operational_alert_system",       # -> operational_alert_system.csv
-            ]:
-                subprocess.run([sys.executable, "-m", mod], check=True)
-        else:
-            logging.warning("Skipping Risk Factors: changepoint_output.csv non disponibile (modeling mancante).")
+        # Fail-closed: se un input manca o non e' fresco la pipeline fallisce (no output stanti).
+        logging.info("Step 9.5: Risk Factors (probabilistic score & operational alerts)...")
+        _check_risk_inputs(run_start)
+        for mod in [
+            "src.evaluation.probabilistic_early_warning",   # -> probabilistic_risk_score.csv
+            "src.evaluation.final_probability_calibration",  # -> probabilistic_risk_score_calibrated.csv
+            "src.evaluation.operational_alert_system",       # -> operational_alert_system.csv
+        ]:
+            subprocess.run([sys.executable, "-m", mod], check=True)
 
         # 10. VALIDATION
         logging.info("Step 10: Running Validation Engine...")
@@ -168,6 +196,7 @@ def pipeline():
     except Exception as e:
         logging.error(f"[PIPELINE FAILED] Error: {e}")
         logging.error(traceback.format_exc())
+        raise  # fail-closed: exit code non-zero cosi' CI/workflow rilevano il fallimento
 
 
 if __name__ == "__main__":
