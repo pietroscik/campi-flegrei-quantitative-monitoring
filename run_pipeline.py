@@ -140,6 +140,19 @@ def pipeline():
         else:
             logging.warning("Skipping Advanced Modeling due to missing dependencies.")
 
+        # 9.5. RISK FACTORS (probabilistic risk score + operational alert system)
+        # Nota: richiede changepoint_output.csv (step 9), quindi gira dopo il modeling.
+        if MODELING_AVAILABLE:
+            logging.info("Step 9.5: Risk Factors (probabilistic score & operational alerts)...")
+            for mod in [
+                "src.evaluation.probabilistic_early_warning",   # -> probabilistic_risk_score.csv
+                "src.evaluation.final_probability_calibration",  # -> probabilistic_risk_score_calibrated.csv
+                "src.evaluation.operational_alert_system",       # -> operational_alert_system.csv
+            ]:
+                subprocess.run([sys.executable, "-m", mod], check=True)
+        else:
+            logging.warning("Skipping Risk Factors: changepoint_output.csv non disponibile (modeling mancante).")
+
         # 10. VALIDATION
         logging.info("Step 10: Running Validation Engine...")
         # Eseguito come modulo per permettere l'importazione da src.deep_learning_models
