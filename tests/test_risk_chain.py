@@ -127,7 +127,7 @@ def test_align_asof_keeps_missing_flag_and_never_silent_zero(tmp_path):
                         "flag": [1, 1, 1]})
     merged, cov = align_asof(grid, sig, on="time", cols=["flag"],
                              tolerance="7D", min_coverage=0.3, impute_zero=False)
-    assert cov == pytest.approx(0.3)
+    assert cov["flag"] == pytest.approx(0.3)  # coverage per colonna (dict)
     assert merged["flag"].isna().sum() == 7                      # absent != zero
     assert merged["flag_missing"].sum() == 7                     # explicit missing flag
     # impute_zero only for binary flags, after coverage check; flag column preserved

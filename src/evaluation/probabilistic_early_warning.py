@@ -118,11 +118,18 @@ for tr_p, va in folds:
     va_idx = train_positions[va]
     if len(tr_idx) < 10 or len(va_idx) == 0:
         continue
+    # preprocessing FOLD-SPECIFIC: scaler stimato solo sul train del fold (no preprocessing leakage)
+    Xtr = X.iloc[tr_idx].copy()
+    Xva = X.iloc[va_idx].copy()
+    mu_f = Xtr["unrest_index"].mean()
+    sd_f = Xtr["unrest_index"].std() + 1e-9
+    Xtr["unrest_index"] = (Xtr["unrest_index"] - mu_f) / sd_f
+    Xva["unrest_index"] = (Xva["unrest_index"] - mu_f) / sd_f
     m = LogisticRegression(class_weight="balanced", max_iter=1000)
-    m.fit(X.iloc[tr_idx], y[tr_idx])
-    df.loc[df.index[va_idx], "p_event_oof"] = m.predict_proba(X.iloc[va_idx])[:, 1]
-print(f"OOF with purged folds ({window_days}d embargo on label horizon): {n_splits} folds, "
-      f"notna={int(df['p_event_oof'].notna().sum())}")
+    m.fit(Xtr, y[tr_idx])
+    df.loc[df.index[va_idx], "p_event_oof"] = m.predict_proba(Xva)[:, 1]
+print(f"OOF with purged folds ({window_days}d embargo, strict < boundary) + per-fold normalization: "
+      f"{n_splits} folds, notna={int(df['p_event_oof'].notna().sum())}")
 
 # =========================
 # METRICS on TEST only (censored excluded) + CLimatology benchmark
