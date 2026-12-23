@@ -19,6 +19,15 @@ import numpy as np
 import pandas as pd
 from sklearn.model_selection import TimeSeriesSplit
 
+# Documented per-signal ABSENCE CONTRACT (source of truth, not inferred from values):
+#   "no_event": absence of a signal row means the phenomenon was not flagged -> impute 0 allowed
+#   "unknown":  absence means unknown -> keep missing, never impute
+#   "error":    absence is incompatible with the contract -> raise
+SIGNAL_CONTRACTS = {
+    "dl_is_anomaly": {"absence_semantics": "no_event"},  # VAE flag: no row in window = no anomaly
+    "unrest_index":  {"absence_semantics": "error"},     # continuous base signal must always exist
+}
+
 
 def causal_change_score(times, values, z_thresh: float = 2.0) -> pd.Series:
     """Binary causal change flag: |x_t - expanding_mean(<t)| / expanding_std(<t)
@@ -86,8 +95,19 @@ def load_observation_end(path: str = "data/processed/observation_end.txt") -> pd
         raise RuntimeError(f"observation_end not parseable in {path}: {raw!r} ({e})")
 
 
+def load_completeness_cutoff(path: str = "data/processed/completeness_cutoff.txt") -> pd.Timestamp:
+    """Last instant for which labels can be considered sufficiently complete.
+    = query_end - documented INGV reporting latency (config risk_chain.completeness_lag_days).
+    Distinct from query_end (API end) and observation_end (observability upper bound).
+    Fail-closed if missing."""
+    if not os.path.exists(path):
+        raise RuntimeError(f"completeness_cutoff missing: {path} (run_pipeline must write it)")
+    return pd.to_datetime(open(path).read().strip())
+
+
 def align_asof(df: pd.DataFrame, signal: pd.DataFrame, on: str, cols: list,
-               tolerance: str, min_coverage: float = 0.5, impute_zero: bool = False):
+               tolerance: str, min_coverage: float = 0.5, impute_zero: bool = False,
+               absence_semantics: str = None):
     """Align signal onto df grid (merge_asof backward, within tolerance).
 
     Contract missing != zero:
@@ -110,6 +130,7 @@ def align_asof(df: pd.DataFrame, signal: pd.DataFrame, on: str, cols: list,
 
     cov = {}
     for c in cols:
+        sem = absence_semantics or SIGNAL_CONTRACTS.get(c, {}).get("absence_semantics", "error")
         absent = merged["__present"].isna()
         null_val = merged[c].isna() & merged["__present"].notna()
         merged[f"{c}_missing"] = absent.astype(int)
@@ -129,15 +150,26 @@ def align_asof(df: pd.DataFrame, signal: pd.DataFrame, on: str, cols: list,
                 f"Signal '{c}' has {int(null_val.sum())} present-but-null values: "
                 "missing is not zero - refusing imputation"
             )
-        if impute_zero:
-            non_null = merged[c].dropna().unique()
-            if not set(non_null.tolist()).issubset({0, 1, 0.0, 1.0}):
-                raise RuntimeError(
-                    f"Signal '{c}' is not binary (values {non_null.tolist()[:5]}): "
-                    "impute_zero allowed only for binary flags"
-                )
-            merged[c] = merged[c].fillna(0)  # only absent records of a verified binary flag
-            print(f"Imputation contract: '{c}' binary flag, absent record -> 0 "
-                  f"(no signal row = phenomenon not flagged); null-in-present would have raised")
+        if sem == "error" and absent.any():
+            raise RuntimeError(
+                f"Signal '{c}' absence_semantics=error but {int(absent.sum())} records absent: "
+                "contract violation"
+            )
+        if sem == "unknown":
+            # absence stays missing (NaN + flag); never imputed
+            print(f"Signal '{c}': absence_semantics=unknown -> {int(absent.sum())} absent kept as missing")
+        elif sem == "no_event":
+            if impute_zero:
+                non_null = merged[c].dropna().unique()
+                if not set(non_null.tolist()).issubset({0, 1, 0.0, 1.0}):
+                    raise RuntimeError(
+                        f"Signal '{c}' is not binary (values {non_null.tolist()[:5]}): "
+                        "impute_zero allowed only for binary flags with semantics=no_event"
+                    )
+                merged[c] = merged[c].fillna(0)  # only absent records, contract no_event
+                print(f"Signal '{c}': absence_semantics=no_event + binary verified -> "
+                      f"{int(absent.sum())} absent records imputed to 0 (after coverage check)")
+            else:
+                raise RuntimeError(f"Signal '{c}': semantics=no_event requires impute_zero=True")
     merged = merged.drop(columns=["__present"])
     return merged.sort_values(on).reset_index(drop=True), cov

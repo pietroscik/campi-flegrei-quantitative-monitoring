@@ -47,8 +47,12 @@ def _check_risk_inputs(run_start):
         # e' retrospettivo (CUSUM/PELT su tutta la serie) e viene sostituito
         # dal segnale causale in src/evaluation/causal_signals.py
     }
-    # file testuale con la fine osservabilita' esplicita (scrittura allo step 1)
-    txt_required = {"data/processed/observation_end.txt"}
+    # file testuali con i marker temporali espliciti (scrittura allo step 1)
+    txt_required = {
+        "data/processed/query_end.txt",
+        "data/processed/observation_end.txt",
+        "data/processed/completeness_cutoff.txt",
+    }
     problems = []
     for path, cols in required.items():
         if not os.path.exists(path):
@@ -143,18 +147,25 @@ def pipeline():
 
         save_raw(df)
 
-        # Explicit end of observability for the risk chain (censoring).
-        # Written at fetch time: it is the INGV query end, NOT the last event timestamp.
+        # Three distinct temporal markers for the risk chain (written at fetch time):
+        #  query_end            = end of the INGV API request
+        #  observation_end      = upper bound of observable time (API query end; NOT last event ts)
+        #  completeness_cutoff  = query_end - completeness_lag_days: last instant whose LABELS
+        #                         can be considered complete (documented INGV reporting latency)
+        lag_days = config.get('risk_chain', {}).get('completeness_lag_days', 14)
+        completeness_cutoff = end - timedelta(days=lag_days)
+        with open("data/processed/query_end.txt", "w") as f:
+            f.write(end.isoformat())
         with open("data/processed/observation_end.txt", "w") as f:
             f.write(end.isoformat())
-        # Semantica documentata: observation_end = fine della query API INGV
-        # (upper bound del tempo osservabile), NON una garanzia di completezza
-        # del catalogo fino a quell'istante (latenza di reporting INGV).
+        with open("data/processed/completeness_cutoff.txt", "w") as f:
+            f.write(completeness_cutoff.isoformat())
         with open("data/processed/observation_end.meta.txt", "w") as f:
-            f.write("observation_end = INGV API query end at ingestion time.\n"
-                    "It is the upper bound of observable time, NOT a completeness guarantee:\n"
-                    "the INGV catalog has reporting latency, so true observability may be earlier.\n"
-                    "Censoring uses observation_end; completeness is a separate, documented limitation.\n")
+            f.write("query_end = INGV API request end.\n"
+                    "observation_end = query_end (upper bound of observable time, NOT last event ts, NOT completeness).\n"
+                    f"completeness_cutoff = query_end - {lag_days}d (risk_chain.completeness_lag_days): "
+                    "last instant with sufficiently complete labels; censoring uses THIS.\n"
+                    "INGV reporting latency means true completeness may be earlier; lag is a documented estimate.\n")
 
         # 2. CLEANING
         logging.info("Step 2: Cleaning...")

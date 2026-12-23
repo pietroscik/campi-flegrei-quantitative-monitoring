@@ -63,3 +63,9 @@ alerts:
   # Worker scheduling
   worker_interval_minutes: 60 # Run analysis every 60 minutes
   days_back: 7                # Analyze last 7 days of data
+
+# Catena dei fattori di rischio (step 9.5): stima DOCUMENTATA della latenza di
+# reporting del catalogo INGV. Le label possono dirsi complete solo fino a
+# query_end - completeness_lag_days (completeness_cutoff).
+risk_chain:
+  completeness_lag_days: 14

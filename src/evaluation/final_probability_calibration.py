@@ -3,7 +3,7 @@ import numpy as np
 from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import brier_score_loss
 
-from src.evaluation.causal_signals import climatology_benchmark, load_observation_end, purge_main_split
+from src.evaluation.causal_signals import climatology_benchmark, load_completeness_cutoff, purge_main_split
 
 # =========================
 # LOAD PREDICTIONS (p_event = full model; p_event_oof = out-of-fold on train)
@@ -21,8 +21,8 @@ etas["time"] = pd.to_datetime(etas["time"])
 
 window_days = 7
 horizon = pd.Timedelta(days=window_days)
-observation_end = load_observation_end()  # explicit, fail-closed (not max timestamp)
-print(f"observation_end (explicit): {observation_end}")
+completeness_cutoff = load_completeness_cutoff()  # labels complete only up to here
+print(f"completeness_cutoff={completeness_cutoff} (query_end - lag; censoring uses this)")
 
 event_times = etas[etas["magnitude"] >= 1.5]["time"]
 
@@ -30,10 +30,10 @@ def label_event(t):
     return np.any((event_times > t) & (event_times <= t + horizon))
 
 df["event"] = df["time"].apply(label_event).astype(int)
-df["censored"] = (df["time"] > observation_end - horizon).astype(int)
+df["censored"] = (df["time"] > completeness_cutoff - horizon).astype(int)
 df = df.sort_values("time").reset_index(drop=True)
 print(f"Right-censored rows excluded: {int(df['censored'].sum())} "
-      f"(observation_end {observation_end} - horizon {window_days}d)")
+      f"(completeness_cutoff {completeness_cutoff} - horizon {window_days}d)")
 
 # =========================
 # CAUSAL TIME SPLIT (same 80/20 as the risk model), censored excluded

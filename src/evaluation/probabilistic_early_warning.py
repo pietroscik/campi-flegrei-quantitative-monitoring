@@ -7,6 +7,7 @@ from src.evaluation.causal_signals import (
     align_asof,
     causal_change_score,
     climatology_benchmark,
+    load_completeness_cutoff,
     load_observation_end,
     purge_main_split,
     purged_time_series_folds,
@@ -36,8 +37,10 @@ unrest = unrest.sort_values("time").reset_index(drop=True)
 window_days = 7
 horizon = pd.Timedelta(days=window_days)
 
-observation_end = load_observation_end()  # written by run_pipeline at fetch time
-print(f"observation_end (explicit): {observation_end}")
+observation_end = load_observation_end()          # upper bound of observable time
+completeness_cutoff = load_completeness_cutoff()   # last instant with complete labels
+print(f"observation_end={observation_end} | completeness_cutoff={completeness_cutoff} "
+      f"(query_end - lag; censoring uses completeness_cutoff)")
 
 event_times = etas[etas["magnitude"] >= 1.5]["time"]
 
@@ -45,16 +48,17 @@ def has_future_event(t):
     return np.any((event_times > t) & (event_times <= t + horizon))
 
 unrest["event"] = unrest["time"].apply(has_future_event).astype(int)
-unrest["censored"] = (unrest["time"] > observation_end - horizon).astype(int)
+unrest["censored"] = (unrest["time"] > completeness_cutoff - horizon).astype(int)
 print(f"Right-censored rows excluded from fit/metrics: {int(unrest['censored'].sum())} "
-      f"(observation_end {observation_end} - horizon {window_days}d)")
+      f"(completeness_cutoff {completeness_cutoff} - horizon {window_days}d)")
 
 # =========================
 # MERGE SIGNALS with explicit alignment (coverage check BEFORE any imputation)
 # =========================
 
 df, cov_dl = align_asof(unrest, dl, on="time", cols=["dl_is_anomaly"],
-                        tolerance="7D", min_coverage=0.5, impute_zero=True)  # binary flag
+                        tolerance="7D", min_coverage=0.5, impute_zero=True,
+                        absence_semantics="no_event")  # contract: SIGNAL_CONTRACTS["dl_is_anomaly"]
 
 # Causal changepoint proxy (expanding window only; no retrospective file)
 df["changepoint"] = causal_change_score(df["time"], df["unrest_index"]).values

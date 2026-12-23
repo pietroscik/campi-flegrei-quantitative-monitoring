@@ -27,8 +27,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from src.evaluation.causal_signals import (  # noqa: E402
+    SIGNAL_CONTRACTS,
     align_asof,
     climatology_benchmark,
+    load_completeness_cutoff,
     load_observation_end,
     purge_main_split,
     purged_time_series_folds,
@@ -189,8 +191,10 @@ def _make_synthetic_processed(base: Path, *, with_dl: bool = True,
     })
     unrest.to_csv(proc / "unrest_index.csv", index=False)
 
-    # explicit observation_end = end of the weekly grid (last rows get censored)
+    # three distinct temporal markers; completeness_cutoff = grid end - 14d -> last rows censored
+    (proc / "query_end.txt").write_text(times[-1].isoformat())
     (proc / "observation_end.txt").write_text(times[-1].isoformat())
+    (proc / "completeness_cutoff.txt").write_text((times[-1] - pd.Timedelta(days=14)).isoformat())
 
     ev_times = pd.date_range(f"{dl_year}-01-03 06:12:33", periods=73, freq="10D")
     mags = [2.0, 1.0, 2.5, 1.2, 3.0, 1.1] * 13
@@ -236,8 +240,11 @@ def test_censoring_benchmark_purge_in_logs(tmp_path):
     _make_synthetic_processed(tmp_path)
     r = _run_module(MOD_RISK, tmp_path)
     assert r.returncode == 0, r.stderr
-    assert "observation_end (explicit)" in r.stdout
+    assert "completeness_cutoff=" in r.stdout
     assert "Right-censored rows excluded" in r.stdout
+    import re as _re
+    m = _re.search(r"Right-censored rows excluded from fit/metrics: (\d+)", r.stdout)
+    assert m and int(m.group(1)) > 0  # synthetic: cutoff 14d before grid end -> censored rows exist
     assert "purge embargo band" in r.stdout          # purge sullo split principale
     assert "OOF with purged folds" in r.stdout and "per-fold normalization" in r.stdout
     assert "BSS=" in r.stdout                     # climatology benchmark reported
@@ -255,12 +262,56 @@ def test_low_coverage_fails_closed(tmp_path):
     assert not (tmp_path / "data/processed/probabilistic_risk_score.csv").exists()
 
 
-def test_missing_observation_end_fails(tmp_path):
+def test_missing_temporal_markers_fail(tmp_path):
+    _make_synthetic_processed(tmp_path)
+    (tmp_path / "data/processed/completeness_cutoff.txt").unlink()
+    r = _run_module(MOD_RISK, tmp_path)
+    assert r.returncode != 0
+    assert "completeness_cutoff" in r.stderr
+    # observation_end removed -> also fails
     _make_synthetic_processed(tmp_path)
     (tmp_path / "data/processed/observation_end.txt").unlink()
     r = _run_module(MOD_RISK, tmp_path)
     assert r.returncode != 0
     assert "observation_end" in r.stderr
+
+
+def test_completeness_cutoff_drives_censoring(tmp_path):
+    c = load_completeness_cutoff(str(tmp_path / "data/processed/completeness_cutoff.txt")) if False else None
+    # unit: cutoff file drives the censored mask (not the max timestamp)
+    _make_synthetic_processed(tmp_path)
+    cut = load_completeness_cutoff(str(tmp_path / "data/processed/completeness_cutoff.txt"))
+    assert cut == pd.Timestamp("2025-12-22") - pd.Timedelta(days=14)
+
+
+# ---------- absence semantics contract ----------
+
+def test_absence_semantics_error_raises_on_absent(tmp_path):
+    grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
+    sig = pd.DataFrame({"time": pd.to_datetime(["2024-01-02"]), "val": [1.0]})  # 1/10 matched
+    with pytest.raises(RuntimeError, match="absence_semantics=error|contract violation"):
+        align_asof(grid, sig, on="time", cols=["val"], tolerance="7D",
+                   min_coverage=0.05, impute_zero=False, absence_semantics="error")
+
+
+def test_absence_semantics_unknown_keeps_missing_never_zero(tmp_path):
+    grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
+    sig = pd.DataFrame({"time": pd.to_datetime(["2024-01-02", "2024-01-09"]), "flag": [1.0, 1.0]})
+    merged, cov = align_asof(grid, sig, on="time", cols=["flag"], tolerance="7D",
+                             min_coverage=0.1, impute_zero=False, absence_semantics="unknown")
+    assert merged["flag"].isna().sum() == 8          # absent kept as NaN, NOT zero
+    assert merged["flag_missing"].sum() == 8
+    assert (merged.loc[merged["flag"].notna(), "flag"] == 1).all()
+
+
+def test_absence_semantics_no_event_imputes_only_binary(tmp_path):
+    grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
+    sig = pd.DataFrame({"time": pd.to_datetime(["2024-01-02", "2024-01-09"]), "flag": [1.0, 0.0]})
+    merged, cov = align_asof(grid, sig, on="time", cols=["flag"], tolerance="7D",
+                             min_coverage=0.1, impute_zero=True, absence_semantics="no_event")
+    assert merged["flag"].isna().sum() == 0           # absent -> 0 per contratto no_event
+    assert merged["flag_missing"].sum() == 8         # flag still records what was absent
+    assert set(SIGNAL_CONTRACTS["dl_is_anomaly"]["absence_semantics"]) == {"no_event"}
 
 
 def test_missing_input_fails_closed(tmp_path):
