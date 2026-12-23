@@ -128,7 +128,8 @@ def test_align_asof_keeps_missing_flag_and_never_silent_zero(tmp_path):
     sig = pd.DataFrame({"time": pd.to_datetime(["2024-01-02", "2024-01-16", "2024-01-30"]),
                         "flag": [1, 1, 1]})
     merged, cov = align_asof(grid, sig, on="time", cols=["flag"],
-                             tolerance="7D", min_coverage=0.3, impute_zero=False)
+                             tolerance="7D", min_coverage=0.3, impute_zero=False,
+                             absence_semantics="unknown")  # keep missing, never impute
     assert cov["flag"] == pytest.approx(0.3)  # coverage per colonna (dict)
     assert merged["flag"].isna().sum() == 7                      # absent != zero
     assert merged["flag_missing"].sum() == 7                     # explicit missing flag
@@ -153,13 +154,13 @@ def test_align_asof_rejects_null_in_present_and_non_binary(tmp_path):
                              "flag": [1.0, np.nan]})
     with pytest.raises(RuntimeError, match="present-but-null|not zero"):
         align_asof(grid, sig_null, on="time", cols=["flag"], tolerance="7D",
-                   min_coverage=0.1, impute_zero=True)
+                   min_coverage=0.1, impute_zero=True, absence_semantics="unknown")
     # non-binary column with impute_zero=True -> must raise
     sig_cont = pd.DataFrame({"time": pd.date_range("2024-01-02", periods=10, freq="7D"),
                              "val": np.linspace(0.1, 2.0, 10)})
     with pytest.raises(RuntimeError, match="not binary"):
         align_asof(grid, sig_cont, on="time", cols=["val"], tolerance="7D",
-                   min_coverage=0.5, impute_zero=True)
+                   min_coverage=0.5, impute_zero=True, absence_semantics="no_event")
 
 
 def test_align_asof_coverage_per_column(tmp_path):
@@ -311,7 +312,7 @@ def test_absence_semantics_no_event_imputes_only_binary(tmp_path):
                              min_coverage=0.1, impute_zero=True, absence_semantics="no_event")
     assert merged["flag"].isna().sum() == 0           # absent -> 0 per contratto no_event
     assert merged["flag_missing"].sum() == 8         # flag still records what was absent
-    assert set(SIGNAL_CONTRACTS["dl_is_anomaly"]["absence_semantics"]) == {"no_event"}
+    assert SIGNAL_CONTRACTS["dl_is_anomaly"]["absence_semantics"] == "no_event"
 
 
 def test_missing_input_fails_closed(tmp_path):
