@@ -135,7 +135,8 @@ def test_align_asof_keeps_missing_flag_and_never_silent_zero(tmp_path):
     assert merged["flag_missing"].sum() == 7                     # explicit missing flag
     # impute_zero only for binary flags, after coverage check; flag column preserved
     merged2, _ = align_asof(grid, sig, on="time", cols=["flag"],
-                            tolerance="7D", min_coverage=0.3, impute_zero=True)
+                            tolerance="7D", min_coverage=0.3, impute_zero=True,
+                            absence_semantics="no_event")
     assert merged2["flag"].fillna(-1).isin([0, 1]).all()
     assert merged2["flag_missing"].sum() == 7
 
