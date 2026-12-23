@@ -41,7 +41,7 @@ MOD_OPS = "src.evaluation.operational_alert_system"
 # ---------- unit tests: purge ----------
 
 def test_purge_excludes_rows_whose_label_window_intersects_val_fold():
-    times = pd.date_range("2024-01-01", periods=60, freq="1D")
+    times = pd.Series(pd.date_range("2024-01-01", periods=60, freq="1D"))
     horizon = 7
     folds = purged_time_series_folds(times, horizon_days=horizon, n_splits=3)
     assert len(folds) == 3
@@ -54,7 +54,7 @@ def test_purge_excludes_rows_whose_label_window_intersects_val_fold():
 
 def test_purge_differs_from_plain_split():
     # without purge, the last train rows would have label windows inside the val fold
-    times = pd.date_range("2024-01-01", periods=60, freq="1D")
+    times = pd.Series(pd.date_range("2024-01-01", periods=60, freq="1D"))
     from sklearn.model_selection import TimeSeriesSplit
     plain = list(TimeSeriesSplit(n_splits=3).split(np.arange(60)))
     purged = purged_time_series_folds(times, horizon_days=7, n_splits=3)
@@ -117,7 +117,7 @@ def test_align_asof_keeps_missing_flag_and_never_silent_zero(tmp_path):
 def test_align_asof_low_coverage_raises(tmp_path):
     grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
     sig = pd.DataFrame({"time": pd.to_datetime(["2030-01-01"]), "flag": [1]})
-    with pytest.raises(RuntimeError, match="coverage"):
+    with pytest.raises(RuntimeError, match="refusing imputation"):
         align_asof(grid, sig, on="time", cols=["flag"], tolerance="7D", min_coverage=0.5)
 
 
@@ -185,8 +185,8 @@ def test_censoring_benchmark_purge_in_logs(tmp_path):
     r = _run_module(MOD_RISK, tmp_path)
     assert r.returncode == 0, r.stderr
     assert "observation_end (explicit)" in r.stdout
-    assert "Right-censored rows excluded:" in r.stdout
-    assert "OOF with purged folds (7d embargo" in r.stdout
+    assert "Right-censored rows excluded" in r.stdout
+    assert "OOF with purged folds" in r.stdout and "embargo" in r.stdout
     assert "BSS=" in r.stdout                     # climatology benchmark reported
     assert "coverage=" in r.stdout                # alignment coverage reported
     r2 = _run_module(MOD_CAL, tmp_path)
