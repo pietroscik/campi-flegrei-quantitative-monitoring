@@ -19,6 +19,19 @@ import pandas as pd
 from sklearn.model_selection import TimeSeriesSplit
 
 
+def causal_change_score(times, values, z_thresh: float = 2.0) -> pd.Series:
+    """Binary causal change flag: at each t, |x_t - expanding_mean(<t)| /
+    expanding_std(<t) >= z_thresh. Uses only data available at t (no look-ahead).
+    Replaces the retrospective CUSUM/PELT flag from changepoint_output.csv."""
+    t = pd.to_datetime(pd.Series(times)).reset_index(drop=True)
+    v = pd.Series(np.asarray(values, dtype=float)).reset_index(drop=True)
+    exp_mean = v.expanding().mean().shift(1)
+    exp_std = v.expanding().std().shift(1).replace(0, np.nan).fillna(1e-9) + 1e-9
+    z = (v - exp_mean) / exp_std
+    flag = (z.abs() >= z_thresh).astype(int)
+    return pd.Series(flag.values, index=t.values)
+
+
 def purged_time_series_folds(times, horizon_days: float, n_splits: int = 5):
     """Expanding-window folds with PURGE on the label horizon.
 
