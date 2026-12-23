@@ -3,7 +3,7 @@ import numpy as np
 from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import brier_score_loss
 
-from src.evaluation.causal_signals import climatology_benchmark, load_observation_end
+from src.evaluation.causal_signals import climatology_benchmark, load_observation_end, purge_main_split
 
 # =========================
 # LOAD PREDICTIONS (p_event = full model; p_event_oof = out-of-fold on train)
@@ -41,8 +41,10 @@ print(f"Right-censored rows excluded: {int(df['censored'].sum())} "
 
 TRAIN_FRAC = 0.8
 split_idx = int(TRAIN_FRAC * len(df))
-train_mask = (df.index < split_idx) & (df["censored"] == 0)
+purged_train_pos, n_purged = purge_main_split(df["time"], split_idx, window_days)
+train_mask = df.index.isin(purged_train_pos) & (df["censored"] == 0)
 test_mask = (df.index >= split_idx) & (df["censored"] == 0)
+print(f"Main split purge: {n_purged} embargo-band train rows excluded")
 print(f"Calibration train/test cutoff (time): {df['time'].iloc[split_idx - 1]} "
       f"(train={int(train_mask.sum())}, test={int(test_mask.sum())})")
 

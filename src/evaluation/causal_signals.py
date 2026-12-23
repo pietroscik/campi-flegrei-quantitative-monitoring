@@ -1,15 +1,16 @@
-"""Causal signal helpers for the risk-factor chain (PR #31, round 3).
+"""Causal signal helpers for the risk-factor chain (PR #31, round 4).
 
-Criteri di accettazione (audit):
-1. purged_time_series_folds: embargo temporale reale sull'orizzonte delle label
-   (una riga di train whose target window (t, t+horizon] intersects the val fold
-   viene esclusa dal training) - non basta togliere 7 righe.
-2. climatology_benchmark: base rate stimato SOLO sul train, Brier + BSS sul test,
-   nessun ricalibro/soglia sul test; BSS negativo viene riportato, non nascosto.
-3. load_observation_end: fine osservabilita' ESPLICITA (file scritto dalla pipeline
-   al fetch), non il max timestamp degli input.
-4. align_asof: distingue zero osservato / dato assente / non allineabile;
-   fillna(0) solo per flag binari e solo DOPO il check di coverage.
+Criteri (audit round 4):
+1. purged_time_series_folds / purge_main_split: embargo sull'orizzonte label con
+   boundary STRETTO (<): la label e' (t, t+horizon], quindi t+horizon == fold_start
+   e' ancora leakage (un evento esattamente a fold_start apparterrebbe al fold).
+2. climatology_benchmark: base rate SOLO train; BSS reportato anche se negativo.
+3. load_observation_end: fine osservabilita' = fine query API (non completezza
+   garantita - documentato in observation_end.meta.txt dalla pipeline).
+4. align_asof: distingue record assente (nessuna riga entro tolerance) da valore
+   nullo in record presente; coverage per OGNUNA delle colonne; impute_zero solo
+   per colonne verificate binarie e solo per record assenti; null in record
+   presenti -> raise (mai convertito a zero).
 """
 
 import os
@@ -20,9 +21,8 @@ from sklearn.model_selection import TimeSeriesSplit
 
 
 def causal_change_score(times, values, z_thresh: float = 2.0) -> pd.Series:
-    """Binary causal change flag: at each t, |x_t - expanding_mean(<t)| /
-    expanding_std(<t) >= z_thresh. Uses only data available at t (no look-ahead).
-    Replaces the retrospective CUSUM/PELT flag from changepoint_output.csv."""
+    """Binary causal change flag: |x_t - expanding_mean(<t)| / expanding_std(<t)
+    >= z_thresh. Usa solo dati disponibili a t (no look-ahead)."""
     t = pd.to_datetime(pd.Series(times)).reset_index(drop=True)
     v = pd.Series(np.asarray(values, dtype=float)).reset_index(drop=True)
     exp_mean = v.expanding().mean().shift(1)
@@ -33,30 +33,32 @@ def causal_change_score(times, values, z_thresh: float = 2.0) -> pd.Series:
 
 
 def purged_time_series_folds(times, horizon_days: float, n_splits: int = 5):
-    """Expanding-window folds with PURGE on the label horizon.
-
-    For each validation fold [va_start, va_end], a train row at time t is kept
-    only if its label window (t, t+horizon] does NOT intersect the fold:
-    kept iff t + horizon <= va_start (train rows are all before the fold).
-    Returns list of (train_idx, val_idx) numpy arrays.
-    """
+    """Expanding folds with purge STRETTO: train row t kept iff t+horizon < va_start
+    (label window (t, t+horizon] must not even touch the validation fold)."""
     t = pd.to_datetime(pd.Series(times)).reset_index(drop=True)
     horizon = pd.Timedelta(days=horizon_days)
     positions = np.arange(len(t))
     folds = []
     for tr, va in TimeSeriesSplit(n_splits=n_splits).split(positions):
         va_start = t.iloc[va[0]]
-        keep = t.iloc[tr] + horizon <= va_start  # label window ends before fold start
+        keep = t.iloc[tr] + horizon < va_start
         folds.append((tr[keep.values], va))
     return folds
 
 
-def climatology_benchmark(y_train, y_test, p_test):
-    """Climatology benchmark: constant base-rate prediction from TRAIN only.
+def purge_main_split(times, split_idx: int, horizon_days: float):
+    """Purge della fascia embargo tra split principale train/test: train row t kept
+    iff t+horizon < test_start. Returns (purged_train_positions, n_purged)."""
+    t = pd.to_datetime(pd.Series(times)).reset_index(drop=True)
+    horizon = pd.Timedelta(days=horizon_days)
+    test_start = t.iloc[split_idx]
+    train_pos = np.arange(split_idx)
+    keep = t.iloc[train_pos] + horizon < test_start
+    return train_pos[keep.values], int((~keep).sum())
 
-    Returns dict with base_rate_train, brier_climatology, brier_model, bss.
-    BSS = 1 - brier_model / brier_climatology (negative reported as-is).
-    """
+
+def climatology_benchmark(y_train, y_test, p_test):
+    """Climatology benchmark: constant base rate from TRAIN only; BSS on test."""
     y_train = np.asarray(y_train, dtype=float)
     y_test = np.asarray(y_test, dtype=float)
     p_test = np.asarray(p_test, dtype=float)
@@ -64,18 +66,14 @@ def climatology_benchmark(y_train, y_test, p_test):
     brier_clim = float(np.mean((y_test - base) ** 2))
     brier_model = float(np.mean((y_test - p_test) ** 2))
     bss = 1.0 - brier_model / brier_clim if brier_clim > 0 else float("nan")
-    return {
-        "base_rate_train": base,
-        "brier_climatology": brier_clim,
-        "brier_model": brier_model,
-        "bss": bss,
-    }
+    return {"base_rate_train": base, "brier_climatology": brier_clim,
+            "brier_model": brier_model, "bss": bss}
 
 
 def load_observation_end(path: str = "data/processed/observation_end.txt") -> pd.Timestamp:
-    """Explicit end of observability, written by run_pipeline at fetch time.
-    NOT the max timestamp of the inputs (that would be the last event, not the
-    end of data coverage). Fail-closed if missing/unparseable."""
+    """Explicit end of observability = INGV API query end (written at fetch time).
+    NOT a completeness guarantee (see observation_end.meta.txt); NOT the max
+    event timestamp. Fail-closed if missing/unparseable."""
     if not os.path.exists(path):
         raise RuntimeError(
             f"observation_end file missing: {path} "
@@ -90,37 +88,56 @@ def load_observation_end(path: str = "data/processed/observation_end.txt") -> pd
 
 def align_asof(df: pd.DataFrame, signal: pd.DataFrame, on: str, cols: list,
                tolerance: str, min_coverage: float = 0.5, impute_zero: bool = False):
-    """Align `signal` onto df's grid with merge_asof (backward, within tolerance).
+    """Align signal onto df grid (merge_asof backward, within tolerance).
 
-    - adds a '<col>_missing' indicator (1 = not alignable / absent) for each col
-    - reports coverage; raises RuntimeError if coverage < min_coverage
-    - impute_zero=True is allowed ONLY for binary flags (contract: no row in the
-      signal = phenomenon not flagged); the fill happens ONLY after the coverage
-      check passes. Continuous signals must keep NaN and are handled by caller.
+    Contract missing != zero:
+    - per OGNUNA delle colonne calcola coverage (matched e non-null)
+    - '_missing' = record assente (nessuna riga entro tolerance)
+    - '_null'    = record presente ma valore nullo -> MAI convertito a zero (raise)
+    - impute_zero=True ammesso solo per colonne verificate binarie
+      (valori non nulli subset di {0,1}) e solo per record ASSENTI, dopo coverage check
+    Returns (merged_df, {col: coverage}).
     """
-    s = signal[[on] + list(cols)].dropna(subset=[on]).copy()
+    s = signal[[on] + list(cols)].copy()
     s[on] = pd.to_datetime(s[on])
+    s["__present"] = 1.0
     s = s.sort_values(on)
     left = df.copy()
     left[on] = pd.to_datetime(left[on])
     left = left.sort_values(on)
     merged = pd.merge_asof(left, s, on=on, direction="backward",
                            tolerance=pd.Timedelta(tolerance))
+
+    cov = {}
     for c in cols:
-        merged[f"{c}_missing"] = merged[c].isna().astype(int)
-    cov = float(merged[cols[0]].notna().mean()) if len(merged) else 0.0
-    print(f"Signal alignment '{cols[0]}': coverage={cov:.1%} "
-          f"(tolerance={tolerance}, min_required={min_coverage:.0%}, "
-          f"missing_rows={int(merged[f'{cols[0]}_missing'].sum())})")
-    if cov < min_coverage:
-        raise RuntimeError(
-            f"Signal '{cols[0]}' aligned on only {cov:.1%} of rows "
-            f"(min {min_coverage:.0%}): temporal grids not aligned - refusing imputation"
-        )
-    if impute_zero:
-        # only after coverage check, only for binary flags
-        for c in cols:
-            merged[c] = merged[c].fillna(0)
-        print(f"Imputation contract: '{cols[0]}' binary flag missing->0 "
-              f"(absence of signal row = phenomenon not flagged), after coverage check")
+        absent = merged["__present"].isna()
+        null_val = merged[c].isna() & merged["__present"].notna()
+        merged[f"{c}_missing"] = absent.astype(int)
+        merged[f"{c}_null"] = null_val.astype(int)
+        coverage = float(merged[c].notna().mean()) if len(merged) else 0.0
+        cov[c] = coverage
+        print(f"Signal alignment '{c}': coverage={coverage:.1%} "
+              f"(tolerance={tolerance}, min_required={min_coverage:.0%}, "
+              f"absent={int(absent.sum())}, null_in_present={int(null_val.sum())})")
+        if coverage < min_coverage:
+            raise RuntimeError(
+                f"Signal '{c}' coverage {coverage:.1%} < {min_coverage:.0%}: "
+                "temporal grids not aligned - refusing any imputation"
+            )
+        if null_val.any():
+            raise RuntimeError(
+                f"Signal '{c}' has {int(null_val.sum())} present-but-null values: "
+                "missing is not zero - refusing imputation"
+            )
+        if impute_zero:
+            non_null = merged[c].dropna().unique()
+            if not set(non_null.tolist()).issubset({0, 1, 0.0, 1.0}):
+                raise RuntimeError(
+                    f"Signal '{c}' is not binary (values {non_null.tolist()[:5]}): "
+                    "impute_zero allowed only for binary flags"
+                )
+            merged[c] = merged[c].fillna(0)  # only absent records of a verified binary flag
+            print(f"Imputation contract: '{c}' binary flag, absent record -> 0 "
+                  f"(no signal row = phenomenon not flagged); null-in-present would have raised")
+    merged = merged.drop(columns=["__present"])
     return merged.sort_values(on).reset_index(drop=True), cov

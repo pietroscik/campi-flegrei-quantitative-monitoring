@@ -1,7 +1,7 @@
 import pandas as pd
 import numpy as np
 
-from src.evaluation.causal_signals import causal_change_score, align_asof
+from src.evaluation.causal_signals import causal_change_score, align_asof, purge_main_split
 
 # =========================
 # LOAD CALIBRATED DATA
@@ -19,10 +19,8 @@ dl = pd.read_csv("data/processed/dl_anomalies.csv")
 
 df, cov_unrest = align_asof(df, unrest, on="time", cols=["unrest_index"],
                             tolerance="7D", min_coverage=0.999, impute_zero=False)  # continuous: never imputed
-if df["unrest_index"].isna().any():
-    raise RuntimeError("unrest_index has missing values after alignment: continuous signal cannot be imputed to 0")
 df, cov_dl = align_asof(df, dl, on="time", cols=["dl_is_anomaly"],
-                        tolerance="7D", min_coverage=0.5, impute_zero=True)  # binary flag only
+                        tolerance="7D", min_coverage=0.5, impute_zero=True)  # verified binary flag only
 
 # Causal changepoint proxy (expanding window only) - the retrospective
 # changepoint_output.csv is intentionally not used as a signal here.
@@ -41,7 +39,8 @@ df["trend_signal"] = (df["unrest_trend"] > 0).astype(int)
 
 TRAIN_FRAC = 0.8
 split_idx = int(TRAIN_FRAC * len(df))
-train_mask = df.index < split_idx
+purged_train_pos, _ = purge_main_split(df["time"], split_idx, 7)
+train_mask = df.index.isin(purged_train_pos)
 
 p_yellow = df.loc[train_mask, "p_calibrated"].quantile(0.80)
 p_red = df.loc[train_mask, "p_calibrated"].quantile(0.95)

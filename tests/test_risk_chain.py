@@ -30,6 +30,7 @@ from src.evaluation.causal_signals import (  # noqa: E402
     align_asof,
     climatology_benchmark,
     load_observation_end,
+    purge_main_split,
     purged_time_series_folds,
 )
 
@@ -47,9 +48,31 @@ def test_purge_excludes_rows_whose_label_window_intersects_val_fold():
     assert len(folds) == 3
     for tr, va in folds:
         va_start = times.iloc[va[0]]
-        # every train row's label window (t, t+7d] must end before the val fold starts
-        assert (times.iloc[tr] + pd.Timedelta(days=horizon) <= va_start).all(), \
-            "purge insufficiente: una finestra target di train interseca il fold di validazione"
+        # STRICT boundary: label window (t, t+7d] must end STRICTLY before va_start;
+        # t+horizon == va_start is still leakage (event exactly at fold start is in the fold)
+        assert (times.iloc[tr] + pd.Timedelta(days=horizon) < va_start).all(), \
+            "purge insufficiente: boundary <= invece di < (t+horizon == va_start e' leakage)"
+
+
+def test_purge_boundary_strict_excludes_touching_row():
+    # fold val starting at day 30; train row at day 23 has label window (23, 30]
+    # which includes day 30 == va_start -> must be purged
+    times = pd.Series(pd.date_range("2024-01-01", periods=60, freq="1D"))
+    folds = purged_time_series_folds(times, horizon_days=7, n_splits=3)
+    for tr, va in folds:
+        va_start = times.iloc[va[0]]
+        touching = np.where(times.iloc[tr] + pd.Timedelta(days=7) == va_start)[0]
+        assert len(touching) == 0, "row con t+horizon == va_start non purgata (boundary errato)"
+
+
+def test_purge_main_split_excludes_embargo_band():
+    times = pd.Series(pd.date_range("2024-01-01", periods=100, freq="1D"))
+    split_idx = 80
+    purged, n_purged = purge_main_split(times, split_idx, horizon_days=7)
+    test_start = times.iloc[split_idx]
+    # no train row may have a label window touching the test period
+    assert (times.iloc[purged] + pd.Timedelta(days=7) < test_start).all()
+    assert n_purged == 7  # days 73..79 (t+7 >= day 80)
 
 
 def test_purge_differs_from_plain_split():
@@ -117,8 +140,37 @@ def test_align_asof_keeps_missing_flag_and_never_silent_zero(tmp_path):
 def test_align_asof_low_coverage_raises(tmp_path):
     grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
     sig = pd.DataFrame({"time": pd.to_datetime(["2030-01-01"]), "flag": [1]})
-    with pytest.raises(RuntimeError, match="refusing imputation"):
+    with pytest.raises(RuntimeError, match="refusing"):
         align_asof(grid, sig, on="time", cols=["flag"], tolerance="7D", min_coverage=0.5)
+
+
+def test_align_asof_rejects_null_in_present_and_non_binary(tmp_path):
+    grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
+    # present-but-null value -> must raise, never become zero
+    sig_null = pd.DataFrame({"time": pd.to_datetime(["2024-01-02", "2024-01-09"]),
+                             "flag": [1.0, np.nan]})
+    with pytest.raises(RuntimeError, match="present-but-null|not zero"):
+        align_asof(grid, sig_null, on="time", cols=["flag"], tolerance="7D",
+                   min_coverage=0.1, impute_zero=True)
+    # non-binary column with impute_zero=True -> must raise
+    sig_cont = pd.DataFrame({"time": pd.date_range("2024-01-02", periods=10, freq="7D"),
+                             "val": np.linspace(0.1, 2.0, 10)})
+    with pytest.raises(RuntimeError, match="not binary"):
+        align_asof(grid, sig_cont, on="time", cols=["val"], tolerance="7D",
+                   min_coverage=0.5, impute_zero=True)
+
+
+def test_align_asof_coverage_per_column(tmp_path):
+    grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
+    sig = pd.DataFrame({
+        "time": pd.date_range("2024-01-02", periods=10, freq="7D"),
+        "ok": [1] * 10,
+        "bad": [np.nan] * 10,  # present rows but all null -> coverage 0 on this column
+    })
+    with pytest.raises(RuntimeError):
+        align_asof(grid, sig, on="time", cols=["ok", "bad"], tolerance="7D",
+                   min_coverage=0.5, impute_zero=False)
+
 
 
 # ---------- integration tests (subprocess, realistic misaligned grids) ----------
@@ -186,7 +238,8 @@ def test_censoring_benchmark_purge_in_logs(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "observation_end (explicit)" in r.stdout
     assert "Right-censored rows excluded" in r.stdout
-    assert "OOF with purged folds" in r.stdout and "embargo" in r.stdout
+    assert "purge embargo band" in r.stdout          # purge sullo split principale
+    assert "OOF with purged folds" in r.stdout and "per-fold normalization" in r.stdout
     assert "BSS=" in r.stdout                     # climatology benchmark reported
     assert "coverage=" in r.stdout                # alignment coverage reported
     r2 = _run_module(MOD_CAL, tmp_path)

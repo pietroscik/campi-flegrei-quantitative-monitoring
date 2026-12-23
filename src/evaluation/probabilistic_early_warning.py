@@ -8,6 +8,7 @@ from src.evaluation.causal_signals import (
     causal_change_score,
     climatology_benchmark,
     load_observation_end,
+    purge_main_split,
     purged_time_series_folds,
 )
 
@@ -77,9 +78,12 @@ if usable["event"].sum() == 0:
 TRAIN_FRAC = 0.8
 split_idx = int(TRAIN_FRAC * len(df))
 cutoff = df["time"].iloc[split_idx - 1]
-train_mask = (df.index < split_idx) & (df["censored"] == 0)
+# PURGE dello split principale: le righe di train il cui label window (t, t+7d]
+# tocca il periodo di test vengono escluse dal fit del modello principale
+purged_train_pos, n_purged = purge_main_split(df["time"], split_idx, window_days)
+train_mask = df.index.isin(purged_train_pos) & (df["censored"] == 0)
 test_mask = (df.index >= split_idx) & (df["censored"] == 0)
-print(f"\nTrain/test cutoff (time): {cutoff}  (train={int(train_mask.sum())}, test={int(test_mask.sum())}, censored excluded={int(df['censored'].sum())})")
+print(f"\nTrain/test cutoff (time): {cutoff}  (train={int(train_mask.sum())}, test={int(test_mask.sum())}, censored excluded={int(df['censored'].sum())}, purge embargo band={n_purged} rows)")
 
 if df.loc[train_mask, "event"].sum() == 0 or df.loc[train_mask, "event"].sum() == int(train_mask.sum()):
     raise ValueError("Train split has a single class -> cannot fit LogisticRegression")

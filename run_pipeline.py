@@ -147,6 +147,14 @@ def pipeline():
         # Written at fetch time: it is the INGV query end, NOT the last event timestamp.
         with open("data/processed/observation_end.txt", "w") as f:
             f.write(end.isoformat())
+        # Semantica documentata: observation_end = fine della query API INGV
+        # (upper bound del tempo osservabile), NON una garanzia di completezza
+        # del catalogo fino a quell'istante (latenza di reporting INGV).
+        with open("data/processed/observation_end.meta.txt", "w") as f:
+            f.write("observation_end = INGV API query end at ingestion time.\n"
+                    "It is the upper bound of observable time, NOT a completeness guarantee:\n"
+                    "the INGV catalog has reporting latency, so true observability may be earlier.\n"
+                    "Censoring uses observation_end; completeness is a separate, documented limitation.\n")
 
         # 2. CLEANING
         logging.info("Step 2: Cleaning...")
