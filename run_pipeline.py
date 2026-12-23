@@ -47,6 +47,8 @@ def _check_risk_inputs(run_start):
         # e' retrospettivo (CUSUM/PELT su tutta la serie) e viene sostituito
         # dal segnale causale in src/evaluation/causal_signals.py
     }
+    # file testuale con la fine osservabilita' esplicita (scrittura allo step 1)
+    txt_required = {"data/processed/observation_end.txt"}
     problems = []
     for path, cols in required.items():
         if not os.path.exists(path):
@@ -59,6 +61,18 @@ def _check_risk_inputs(run_start):
         missing_cols = [c for c in cols if c not in df_in.columns]
         if missing_cols:
             problems.append(f"{path} colonne mancanti: {missing_cols}")
+            continue
+        if os.path.getmtime(path) < run_start:
+            problems.append(f"{path} non fresco (mtime prima dell'avvio del run)")
+    for path in txt_required:
+        if not os.path.exists(path):
+            problems.append(f"{path} mancante (observation_end esplicito richiesto)")
+            continue
+        raw = open(path).read().strip()
+        try:
+            pd.to_datetime(raw)
+        except Exception:
+            problems.append(f"{path} non parseabile come data: {raw!r}")
             continue
         if os.path.getmtime(path) < run_start:
             problems.append(f"{path} non fresco (mtime prima dell'avvio del run)")
@@ -128,6 +142,11 @@ def pipeline():
         df = pd.concat(dfs, ignore_index=True)
 
         save_raw(df)
+
+        # Explicit end of observability for the risk chain (censoring).
+        # Written at fetch time: it is the INGV query end, NOT the last event timestamp.
+        with open("data/processed/observation_end.txt", "w") as f:
+            f.write(end.isoformat())
 
         # 2. CLEANING
         logging.info("Step 2: Cleaning...")

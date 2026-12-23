@@ -3,6 +3,8 @@ import numpy as np
 from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import brier_score_loss
 
+from src.evaluation.causal_signals import climatology_benchmark, load_observation_end
+
 # =========================
 # LOAD PREDICTIONS (p_event = full model; p_event_oof = out-of-fold on train)
 # =========================
@@ -19,7 +21,8 @@ etas["time"] = pd.to_datetime(etas["time"])
 
 window_days = 7
 horizon = pd.Timedelta(days=window_days)
-catalog_end = etas["time"].max()
+observation_end = load_observation_end()  # explicit, fail-closed (not max timestamp)
+print(f"observation_end (explicit): {observation_end}")
 
 event_times = etas[etas["magnitude"] >= 1.5]["time"]
 
@@ -27,9 +30,10 @@ def label_event(t):
     return np.any((event_times > t) & (event_times <= t + horizon))
 
 df["event"] = df["time"].apply(label_event).astype(int)
-df["censored"] = (df["time"] > catalog_end - horizon).astype(int)
+df["censored"] = (df["time"] > observation_end - horizon).astype(int)
 df = df.sort_values("time").reset_index(drop=True)
-print(f"Right-censored rows excluded: {int(df['censored'].sum())} (catalog end {catalog_end})")
+print(f"Right-censored rows excluded: {int(df['censored'].sum())} "
+      f"(observation_end {observation_end} - horizon {window_days}d)")
 
 # =========================
 # CAUSAL TIME SPLIT (same 80/20 as the risk model), censored excluded
@@ -68,15 +72,17 @@ df["p_calibrated"] = iso.transform(p_raw)
 # METRICS BEFORE / AFTER (TEST only, censored excluded -> out-of-sample)
 # =========================
 
+print("\n=== FINAL CALIBRATION (test-only metrics) ===")
 if test_mask.sum() > 0:
     brier_raw = brier_score_loss(y[test_mask], p_raw[test_mask])
     brier_cal = brier_score_loss(y[test_mask], df.loc[test_mask, "p_calibrated"])
+    bench = climatology_benchmark(y[train_mask], y[test_mask], df.loc[test_mask, "p_calibrated"])
+    print("Brier raw (test):", brier_raw)
+    print("Brier calibrated (test):", brier_cal)
+    print(f"Climatology: base_rate(train)={bench['base_rate_train']:.4f}, "
+          f"Brier_clim(test)={bench['brier_climatology']:.4f}, BSS={bench['bss']:.4f} (reported as-is, even if negative)")
 else:
     brier_raw = brier_cal = float("nan")
-
-print("\n=== FINAL CALIBRATION (test-only metrics) ===")
-print("Brier raw (test):", brier_raw)
-print("Brier calibrated (test):", brier_cal)
 
 # =========================
 # DISTRIBUTION SHIFT

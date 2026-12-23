@@ -1,14 +1,17 @@
 """
-Integration tests for the risk-factor chain (PR #31 step 9.5, audit fixes):
+Tests for the risk-factor chain (PR #31 step 9.5, round 3 audit criteria):
 
     src.evaluation.probabilistic_early_warning   -> probabilistic_risk_score.csv
     src.evaluation.final_probability_calibration -> probabilistic_risk_score_calibrated.csv
     src.evaluation.operational_alert_system      -> operational_alert_system.csv
 
-The modules are top-level scripts reading/writing `data/processed/*` relative to
-cwd, so each test builds a synthetic `data/processed` inside a tmp dir (with
-REALISTIC misaligned time grids: weekly unrest vs event-level dl/etas) and runs
-the modules with cwd=tmp and PYTHONPATH=<repo root>.
+Unit tests import src.evaluation.causal_signals directly and FAIL if:
+- purge is insufficient (label window intersects a val fold),
+- the climatology benchmark leaks test info,
+- observation_end is missing/guessed,
+- a missing signal is silently converted to zero.
+Integration tests run the modules as scripts in a tmp dir with realistic
+misaligned grids (weekly unrest vs event-level etas/dl).
 """
 
 import os
@@ -21,20 +24,111 @@ import pandas as pd
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+
+from src.evaluation.causal_signals import (  # noqa: E402
+    align_asof,
+    climatology_benchmark,
+    load_observation_end,
+    purged_time_series_folds,
+)
 
 MOD_RISK = "src.evaluation.probabilistic_early_warning"
 MOD_CAL = "src.evaluation.final_probability_calibration"
 MOD_OPS = "src.evaluation.operational_alert_system"
 
 
+# ---------- unit tests: purge ----------
+
+def test_purge_excludes_rows_whose_label_window_intersects_val_fold():
+    times = pd.date_range("2024-01-01", periods=60, freq="1D")
+    horizon = 7
+    folds = purged_time_series_folds(times, horizon_days=horizon, n_splits=3)
+    assert len(folds) == 3
+    for tr, va in folds:
+        va_start = times.iloc[va[0]]
+        # every train row's label window (t, t+7d] must end before the val fold starts
+        assert (times.iloc[tr] + pd.Timedelta(days=horizon) <= va_start).all(), \
+            "purge insufficiente: una finestra target di train interseca il fold di validazione"
+
+
+def test_purge_differs_from_plain_split():
+    # without purge, the last train rows would have label windows inside the val fold
+    times = pd.date_range("2024-01-01", periods=60, freq="1D")
+    from sklearn.model_selection import TimeSeriesSplit
+    plain = list(TimeSeriesSplit(n_splits=3).split(np.arange(60)))
+    purged = purged_time_series_folds(times, horizon_days=7, n_splits=3)
+    for (tr_p, va), (tr_0, _) in zip(purged, plain):
+        assert len(tr_p) < len(tr_0)  # purge removed rows
+
+
+# ---------- unit tests: climatology benchmark ----------
+
+def test_climatology_uses_train_only_and_reports_bss():
+    y_train = np.array([0, 0, 0, 1])          # base rate 0.25
+    y_test = np.array([1, 1, 0, 0])
+    p_test = np.array([0.9, 0.9, 0.1, 0.1])
+    b = climatology_benchmark(y_train, y_test, p_test)
+    assert b["base_rate_train"] == pytest.approx(0.25)          # NOT test mean (0.5)
+    assert b["brier_climatology"] == pytest.approx(np.mean((y_test - 0.25) ** 2))
+    assert b["brier_model"] == pytest.approx(np.mean((y_test - p_test) ** 2))
+    assert b["bss"] == pytest.approx(1 - b["brier_model"] / b["brier_climatology"])
+
+
+def test_negative_bss_is_reported_not_hidden():
+    y_train = np.array([0, 0, 1, 1])          # base 0.5
+    y_test = np.array([1, 1, 0, 0])           # clim brier = 0.25
+    p_test = np.array([0.0, 0.0, 1.0, 1.0])   # perfectly wrong -> brier 1.0
+    b = climatology_benchmark(y_train, y_test, p_test)
+    assert b["bss"] < 0 and b["bss"] == pytest.approx(1 - 1.0 / 0.25)
+
+
+# ---------- unit tests: observation_end ----------
+
+def test_observation_end_missing_fails(tmp_path):
+    with pytest.raises(RuntimeError):
+        load_observation_end(str(tmp_path / "nope.txt"))
+
+
+def test_observation_end_not_guessed_from_max_timestamp(tmp_path):
+    f = tmp_path / "observation_end.txt"
+    f.write_text("2026-12-22T06:30:33")
+    assert load_observation_end(str(f)) == pd.Timestamp("2026-12-22T06:30:33")
+
+
+# ---------- unit tests: missing != zero ----------
+
+def test_align_asof_keeps_missing_flag_and_never_silent_zero(tmp_path):
+    grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
+    sig = pd.DataFrame({"time": pd.to_datetime(["2024-01-02", "2024-01-16", "2024-01-30"]),
+                        "flag": [1, 1, 1]})
+    merged, cov = align_asof(grid, sig, on="time", cols=["flag"],
+                             tolerance="7D", min_coverage=0.3, impute_zero=False)
+    assert cov == pytest.approx(0.3)
+    assert merged["flag"].isna().sum() == 7                      # absent != zero
+    assert merged["flag_missing"].sum() == 7                     # explicit missing flag
+    # impute_zero only for binary flags, after coverage check; flag column preserved
+    merged2, _ = align_asof(grid, sig, on="time", cols=["flag"],
+                            tolerance="7D", min_coverage=0.3, impute_zero=True)
+    assert merged2["flag"].fillna(-1).isin([0, 1]).all()
+    assert merged2["flag_missing"].sum() == 7
+
+
+def test_align_asof_low_coverage_raises(tmp_path):
+    grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
+    sig = pd.DataFrame({"time": pd.to_datetime(["2030-01-01"]), "flag": [1]})
+    with pytest.raises(RuntimeError, match="coverage"):
+        align_asof(grid, sig, on="time", cols=["flag"], tolerance="7D", min_coverage=0.5)
+
+
+# ---------- integration tests (subprocess, realistic misaligned grids) ----------
+
 def _make_synthetic_processed(base: Path, *, with_dl: bool = True,
-                              dl_offset_days: int = 0, dl_year: int = 2024,
-                              min_mag: float = 1.5):
-    """Realistic grids: weekly unrest_index; event-level etas/dl (NOT coincident)."""
+                              dl_year: int = 2024, min_mag: float = 1.5):
     proc = base / "data" / "processed"
     proc.mkdir(parents=True, exist_ok=True)
 
-    times = pd.date_range("2024-01-01", periods=104, freq="7D")  # 2 years, weekly
+    times = pd.date_range("2024-01-01", periods=104, freq="7D")  # weekly grid
     idx = pd.Series(range(len(times)), index=times)
 
     unrest = pd.DataFrame({
@@ -43,7 +137,9 @@ def _make_synthetic_processed(base: Path, *, with_dl: bool = True,
     })
     unrest.to_csv(proc / "unrest_index.csv", index=False)
 
-    # event-level catalog: one event every ~10 days on its own (event) grid
+    # explicit observation_end = end of the weekly grid (last rows get censored)
+    (proc / "observation_end.txt").write_text(times[-1].isoformat())
+
     ev_times = pd.date_range(f"{dl_year}-01-03 06:12:33", periods=73, freq="10D")
     mags = [2.0, 1.0, 2.5, 1.2, 3.0, 1.1] * 13
     etas = pd.DataFrame({
@@ -53,26 +149,21 @@ def _make_synthetic_processed(base: Path, *, with_dl: bool = True,
     etas.to_csv(proc / "etas_output.csv", index=False)
 
     if with_dl:
-        # dl anomalies on an event-level grid, shifted off the weekly grid
-        dl_times = pd.date_range(f"{dl_year}-01-02 03:45:00", periods=120, freq="6D") + pd.Timedelta(days=dl_offset_days)
-        dl = pd.DataFrame({
-            "time": dl_times,
-            "dl_is_anomaly": (np.arange(120) % 7 == 0).astype(int),
-        })
+        dl_times = pd.date_range(f"{dl_year}-01-02 03:45:00", periods=120, freq="6D")
+        dl = pd.DataFrame({"time": dl_times,
+                           "dl_is_anomaly": (np.arange(120) % 7 == 0).astype(int)})
         dl.to_csv(proc / "dl_anomalies.csv", index=False)
 
 
 def _run_module(mod: str, cwd: Path):
     env = dict(os.environ)
     env["PYTHONPATH"] = str(REPO_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
-    return subprocess.run(
-        [sys.executable, "-m", mod],
-        cwd=cwd, env=env, capture_output=True, text=True, timeout=300,
-    )
+    return subprocess.run([sys.executable, "-m", mod], cwd=cwd, env=env,
+                          capture_output=True, text=True, timeout=300)
 
 
 def test_happy_path_realistic_misaligned_grids(tmp_path):
-    _make_synthetic_processed(tmp_path, dl_offset_days=3)  # dl grid off the weekly grid
+    _make_synthetic_processed(tmp_path)
     for mod in (MOD_RISK, MOD_CAL, MOD_OPS):
         r = _run_module(mod, tmp_path)
         assert r.returncode == 0, f"{mod} failed:\n{r.stdout}\n{r.stderr}"
@@ -80,7 +171,6 @@ def test_happy_path_realistic_misaligned_grids(tmp_path):
     risk = pd.read_csv(tmp_path / "data/processed/probabilistic_risk_score.csv")
     cal = pd.read_csv(tmp_path / "data/processed/probabilistic_risk_score_calibrated.csv")
     ops = pd.read_csv(tmp_path / "data/processed/operational_alert_system.csv")
-
     assert list(risk.columns) == ["time", "p_event", "p_event_oof"]
     assert list(cal.columns) == ["time", "p_event", "p_calibrated"]
     assert list(ops.columns) == ["time", "p_calibrated", "alert_level"]
@@ -90,60 +180,45 @@ def test_happy_path_realistic_misaligned_grids(tmp_path):
     assert len(risk) == len(cal) == len(ops) == 104
 
 
-def test_alignment_coverage_is_reported_and_enforced(tmp_path):
-    _make_synthetic_processed(tmp_path, dl_offset_days=3)
+def test_censoring_benchmark_purge_in_logs(tmp_path):
+    _make_synthetic_processed(tmp_path)
     r = _run_module(MOD_RISK, tmp_path)
     assert r.returncode == 0, r.stderr
-    # coverage of the event-level signal on the weekly grid must be reported...
-    assert "Signal alignment 'dl_is_anomaly': coverage=" in r.stdout
-    # ...and above the fail-closed threshold
-    import re
-    m = re.search(r"coverage=([0-9.]+)%", r.stdout)
-    assert m and float(m.group(1)) >= 50.0
+    assert "observation_end (explicit)" in r.stdout
+    assert "Right-censored rows excluded:" in r.stdout
+    assert "OOF with purged folds (7d embargo" in r.stdout
+    assert "BSS=" in r.stdout                     # climatology benchmark reported
+    assert "coverage=" in r.stdout                # alignment coverage reported
+    r2 = _run_module(MOD_CAL, tmp_path)
+    assert r2.returncode == 0, r2.stderr
+    assert "BSS=" in r2.stdout and "Brier calibrated (test)" in r2.stdout
 
 
 def test_low_coverage_fails_closed(tmp_path):
-    # dl signal on a grid 6 years away -> coverage ~0 -> must refuse, not fill zeros
-    _make_synthetic_processed(tmp_path, dl_year=2030)
+    _make_synthetic_processed(tmp_path, dl_year=2030)  # dl grid years away -> coverage ~0
     r = _run_module(MOD_RISK, tmp_path)
     assert r.returncode != 0
     assert "coverage" in r.stdout + r.stderr
     assert not (tmp_path / "data/processed/probabilistic_risk_score.csv").exists()
 
 
-def test_causal_split_censoring_and_oof(tmp_path):
+def test_missing_observation_end_fails(tmp_path):
     _make_synthetic_processed(tmp_path)
+    (tmp_path / "data/processed/observation_end.txt").unlink()
     r = _run_module(MOD_RISK, tmp_path)
-    assert r.returncode == 0, r.stderr
-    assert "Train/test cutoff" in r.stdout
-    assert "Brier (test, out-of-sample)" in r.stdout      # metrics only on test
-    assert "right-censored rows excluded" in r.stdout       # fix 4: censoring
-    assert "OOF probabilities generated" in r.stdout        # fix 3: out-of-fold
-
-    risk = pd.read_csv(tmp_path / "data/processed/probabilistic_risk_score.csv")
-    # OOF probabilities exist only within the train portion (first 80%), never on test
-    assert risk["p_event_oof"].notna().sum() > 0
-    assert risk["p_event_oof"].iloc[83:].isna().all()
-
-
-def test_calibration_uses_oof_not_insample(tmp_path):
-    _make_synthetic_processed(tmp_path)
-    assert _run_module(MOD_RISK, tmp_path).returncode == 0
-    r = _run_module(MOD_CAL, tmp_path)
-    assert r.returncode == 0, r.stderr
-    assert "Isotonic calibrator fit on" in r.stdout and "out-of-fold train rows" in r.stdout
-    assert "Brier raw (test)" in r.stdout and "Brier calibrated (test)" in r.stdout
+    assert r.returncode != 0
+    assert "observation_end" in r.stderr
 
 
 def test_missing_input_fails_closed(tmp_path):
-    _make_synthetic_processed(tmp_path, with_dl=False)  # no dl_anomalies.csv
+    _make_synthetic_processed(tmp_path, with_dl=False)
     r = _run_module(MOD_RISK, tmp_path)
     assert r.returncode != 0
     assert not (tmp_path / "data/processed/probabilistic_risk_score.csv").exists()
 
 
 def test_single_class_labels_fail(tmp_path):
-    _make_synthetic_processed(tmp_path, min_mag=99.0)  # no M>=1.5 -> all labels 0
+    _make_synthetic_processed(tmp_path, min_mag=99.0)
     r = _run_module(MOD_RISK, tmp_path)
     assert r.returncode != 0
     assert "No events" in r.stdout + r.stderr

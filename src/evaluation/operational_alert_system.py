@@ -18,9 +18,11 @@ dl = pd.read_csv("data/processed/dl_anomalies.csv")
 # =========================
 
 df, cov_unrest = align_asof(df, unrest, on="time", cols=["unrest_index"],
-                            tolerance="7D", min_coverage=0.5)
+                            tolerance="7D", min_coverage=0.999, impute_zero=False)  # continuous: never imputed
+if df["unrest_index"].isna().any():
+    raise RuntimeError("unrest_index has missing values after alignment: continuous signal cannot be imputed to 0")
 df, cov_dl = align_asof(df, dl, on="time", cols=["dl_is_anomaly"],
-                        tolerance="7D", min_coverage=0.5)
+                        tolerance="7D", min_coverage=0.5, impute_zero=True)  # binary flag only
 
 # Causal changepoint proxy (expanding window only) - the retrospective
 # changepoint_output.csv is intentionally not used as a signal here.
