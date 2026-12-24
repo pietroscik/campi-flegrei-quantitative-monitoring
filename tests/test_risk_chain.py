@@ -323,6 +323,17 @@ def test_temporal_markers_fail_closed_without_config(tmp_path):
         load_temporal_markers(proc_dir=str(proc), config_path=str(tmp_path / "nope.yaml"))
 
 
+def test_pipeline_lag_config_is_mandatory_no_fallback():
+    # regression guard: run_pipeline non deve avere fallback a 14 (o altri default) sul lag
+    src = (REPO_ROOT / "run_pipeline.py").read_text(encoding="utf-8")
+    assert "completeness_lag_days', 14" not in src
+    assert "completeness_lag_days', 23)" not in src  # _check_risk_inputs senza default
+    assert "OBBLIGATORIA" in src  # fail-closed esplicito
+    cfg = yaml.safe_load(open(REPO_ROOT / "config.yaml"))
+    lag = cfg["risk_chain"]["completeness_lag_days"]
+    assert isinstance(lag, int) and not isinstance(lag, bool) and lag > 0
+
+
 def test_missing_temporal_markers_fail(tmp_path):
     _make_synthetic_processed(tmp_path)
     (tmp_path / "data/processed/completeness_cutoff.txt").unlink()

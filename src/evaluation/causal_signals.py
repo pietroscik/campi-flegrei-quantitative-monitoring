@@ -142,8 +142,10 @@ def load_observation_end(path: str = "data/processed/observation_end.txt") -> pd
 
 
 def load_completeness_cutoff(path: str = "data/processed/completeness_cutoff.txt") -> pd.Timestamp:
-    """Last instant for which labels can be considered sufficiently complete.
-    = query_end - documented INGV reporting latency (config risk_chain.completeness_lag_days).
+    """EXPERIMENTAL ESTIMATE (proxy-based): query_end - risk_chain.completeness_lag_days.
+    The lag value is the MAXIMUM observed in the repo's dayrun sample (23d, see
+    docs/completeness_lag.md), a report-freshness proxy - NOT a direct measure of
+    INGV event-publication latency and NOT a guarantee of label completeness.
     Distinct from query_end (API end) and observation_end (observability upper bound).
     Fail-closed if missing."""
     if not os.path.exists(path):

@@ -36,7 +36,7 @@ from datetime import datetime, timedelta
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
-def _check_risk_inputs(run_start, lag_days=23):
+def _check_risk_inputs(run_start, lag_days):
     """Precondizioni fail-closed per lo step 9.5: ogni input deve esistere,
     essere non vuoto, avere lo schema atteso ed essere fresco (prodotto in questo run)."""
     required = {
@@ -165,7 +165,13 @@ def pipeline():
         #  completeness_cutoff  = query_end - completeness_lag_days: EXPERIMENTAL ESTIMATE
         #                         (proxy-based, NOT a completeness guarantee) of the last
         #                         instant with sufficiently complete labels
-        lag_days = config.get('risk_chain', {}).get('completeness_lag_days', 14)
+        # OBBLIGATORIO e validato: niente fallback. Chiave mancante o non intera positiva -> fail-closed.
+        try:
+            lag_days = config['risk_chain']['completeness_lag_days']
+        except (KeyError, TypeError):
+            raise RuntimeError("config mancante: risk_chain.completeness_lag_days è OBBLIGATORIA (fail-closed, no default)")
+        if not isinstance(lag_days, int) or isinstance(lag_days, bool) or lag_days <= 0:
+            raise RuntimeError(f"risk_chain.completeness_lag_days deve essere un intero positivo, trovato: {lag_days!r}")
         completeness_cutoff = end - timedelta(days=lag_days)
         with open("data/processed/query_end.txt", "w") as f:
             f.write(end.isoformat())
@@ -229,7 +235,7 @@ def pipeline():
         # Nota: richiede changepoint_output.csv (step 9), quindi gira dopo il modeling.
         # Fail-closed: se un input manca o non e' fresco la pipeline fallisce (no output stanti).
         logging.info("Step 9.5: Risk Factors (probabilistic score & operational alerts)...")
-        _check_risk_inputs(run_start, config.get('risk_chain', {}).get('completeness_lag_days', 23))
+        _check_risk_inputs(run_start, config['risk_chain']['completeness_lag_days'])  # già validato sopra
         for mod in [
             "src.evaluation.probabilistic_early_warning",   # -> probabilistic_risk_score.csv
             "src.evaluation.final_probability_calibration",  # -> probabilistic_risk_score_calibrated.csv
