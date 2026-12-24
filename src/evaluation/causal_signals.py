@@ -172,6 +172,11 @@ def align_asof(df: pd.DataFrame, signal: pd.DataFrame, on: str, cols: list,
                 f"Signal '{c}' has {int(null_val.sum())} present-but-null values: "
                 "missing is not zero - refusing imputation"
             )
+        if impute_zero and sem != "no_event":
+            raise RuntimeError(
+                f"Signal '{c}': impute_zero=True requires absence_semantics='no_event' "
+                f"(registry says '{sem}') - missing must not become zero"
+            )
         if sem == "error" and absent.any():
             raise RuntimeError(
                 f"Signal '{c}' absence_semantics=error but {int(absent.sum())} records absent: "
