@@ -36,7 +36,7 @@ from datetime import datetime, timedelta
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
-def _check_risk_inputs(run_start):
+def _check_risk_inputs(run_start, lag_days=23):
     """Precondizioni fail-closed per lo step 9.5: ogni input deve esistere,
     essere non vuoto, avere lo schema atteso ed essere fresco (prodotto in questo run)."""
     required = {
@@ -86,7 +86,6 @@ def _check_risk_inputs(run_start):
         qe = marker_vals["data/processed/query_end.txt"]
         oe = marker_vals["data/processed/observation_end.txt"]
         cc = marker_vals["data/processed/completeness_cutoff.txt"]
-        lag_days = config.get('risk_chain', {}).get('completeness_lag_days', 23)
         if oe > qe:
             problems.append(f"observation_end {oe} > query_end {qe}")
         if cc > qe:
@@ -228,7 +227,7 @@ def pipeline():
         # Nota: richiede changepoint_output.csv (step 9), quindi gira dopo il modeling.
         # Fail-closed: se un input manca o non e' fresco la pipeline fallisce (no output stanti).
         logging.info("Step 9.5: Risk Factors (probabilistic score & operational alerts)...")
-        _check_risk_inputs(run_start)
+        _check_risk_inputs(run_start, config.get('risk_chain', {}).get('completeness_lag_days', 23))
         for mod in [
             "src.evaluation.probabilistic_early_warning",   # -> probabilistic_risk_score.csv
             "src.evaluation.final_probability_calibration",  # -> probabilistic_risk_score_calibrated.csv
