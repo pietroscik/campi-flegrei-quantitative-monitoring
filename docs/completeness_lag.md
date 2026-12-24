@@ -3,13 +3,15 @@
 Il valore `risk_chain.completeness_lag_days` in `config.yaml` usa l'evidenza empirica
 del repository stesso: il ritardo tra la data del dayrun (auto-commit su `main`)
 e il "Data di riferimento" del report generato (ultimo dato effectively processato).
+**Campione: 12 dayrun su 11 giorni distinti** (il 2026-12-16 ha due auto-commit).
 
 | Dayrun (commit) | Data run | Data di riferimento report | Lag (giorni) |
 |---|---|---|---|
 | 5117d73 | 2026-12-12 | 2026-11-21 | 21 |
 | ef4c153 | 2026-12-13 | 2026-11-28 | 15 |
 | 895679a | 2026-12-15 | 2026-11-28 | 17 |
-| e49bfd0 / 70334de | 2026-12-16 | 2026-11-28 | 18 |
+| e49bfd0 | 2026-12-16 | 2026-11-28 | 18 |
+| 70334de | 2026-12-16 | 2026-11-28 | 18 |
 | 9b28a05 | 2026-12-17 | 2026-11-28 | 19 |
 | 803c193 | 2026-12-18 | 2026-11-28 | 20 |
 | ffea4a6 | 2026-12-19 | 2026-11-28 | 21 |

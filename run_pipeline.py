@@ -162,8 +162,9 @@ def pipeline():
         # Three distinct temporal markers for the risk chain (written at fetch time):
         #  query_end            = end of the INGV API request
         #  observation_end      = upper bound of observable time (API query end; NOT last event ts)
-        #  completeness_cutoff  = query_end - completeness_lag_days: last instant whose LABELS
-        #                         can be considered complete (documented INGV reporting latency)
+        #  completeness_cutoff  = query_end - completeness_lag_days: EXPERIMENTAL ESTIMATE
+        #                         (proxy-based, NOT a completeness guarantee) of the last
+        #                         instant with sufficiently complete labels
         lag_days = config.get('risk_chain', {}).get('completeness_lag_days', 14)
         completeness_cutoff = end - timedelta(days=lag_days)
         with open("data/processed/query_end.txt", "w") as f:
@@ -176,7 +177,8 @@ def pipeline():
             f.write("query_end = INGV API request end.\n"
                     "observation_end = query_end (upper bound of observable time, NOT last event ts, NOT completeness).\n"
                     f"completeness_cutoff = query_end - {lag_days}d (risk_chain.completeness_lag_days): "
-                    "last instant with sufficiently complete labels; censoring uses THIS.\n"
+                    "EXPERIMENTAL ESTIMATE (proxy-based, NOT a completeness guarantee) of the last instant "
+                    "with sufficiently complete labels; censoring uses THIS.\n"
                     "INGV reporting latency means true completeness may be earlier.\n"
                     f"Lag value justified empirically in docs/completeness_lag.md "
                     f"(observed 15-23d, median ~19d on dayruns 12-12..23-12); {lag_days}d = upper observed bound.\n")

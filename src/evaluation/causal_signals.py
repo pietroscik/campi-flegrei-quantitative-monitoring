@@ -104,12 +104,14 @@ def load_temporal_markers(proc_dir: str = "data/processed", config_path: str = "
     qe = pd.to_datetime(open(f"{proc_dir}/query_end.txt").read().strip())
     oe = pd.to_datetime(open(f"{proc_dir}/observation_end.txt").read().strip())
     cc = pd.to_datetime(open(f"{proc_dir}/completeness_cutoff.txt").read().strip())
-    lag_days = 23
+    # fail-closed: no silent default when the config is missing/unreadable
+    if not os.path.exists(config_path):
+        raise RuntimeError(f"config not found: {config_path} (fail-closed, no default lag)")
     try:
         with open(config_path) as f:
-            lag_days = yaml.safe_load(f).get("risk_chain", {}).get("completeness_lag_days", 23)
-    except Exception:
-        pass  # config not readable from cwd (e.g. tests) -> default matches repo config
+            lag_days = yaml.safe_load(f)["risk_chain"]["completeness_lag_days"]
+    except Exception as e:
+        raise RuntimeError(f"cannot read risk_chain.completeness_lag_days from {config_path}: {e}")
     problems = []
     if oe > qe:
         problems.append(f"observation_end {oe} > query_end {qe}")

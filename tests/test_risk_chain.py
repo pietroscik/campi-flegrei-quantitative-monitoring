@@ -200,6 +200,8 @@ def _make_synthetic_processed(base: Path, *, with_dl: bool = True,
     })
     unrest.to_csv(proc / "unrest_index.csv", index=False)
 
+    # config.yaml in cwd (modules are fail-closed on config): lag = repo value
+    (base / "config.yaml").write_text(f"risk_chain:\n  completeness_lag_days: {REPO_LAG_DAYS}\n")
     # three distinct temporal markers; cutoff = grid end - config lag (invariants hold)
     (proc / "query_end.txt").write_text(times[-1].isoformat())
     (proc / "observation_end.txt").write_text(times[-1].isoformat())
@@ -308,6 +310,17 @@ def test_inconsistent_marker_fails_module(tmp_path):
     r = _run_module(MOD_RISK, tmp_path)
     assert r.returncode != 0
     assert "inconsistent" in r.stderr or "completeness_cutoff" in r.stderr
+
+
+def test_temporal_markers_fail_closed_without_config(tmp_path):
+    proc = tmp_path / "data" / "processed"
+    proc.mkdir(parents=True)
+    qe = pd.Timestamp("2026-12-24T06:00:00")
+    (proc / "query_end.txt").write_text(qe.isoformat())
+    (proc / "observation_end.txt").write_text(qe.isoformat())
+    (proc / "completeness_cutoff.txt").write_text((qe - pd.Timedelta(days=23)).isoformat())
+    with pytest.raises(RuntimeError, match="config not found"):
+        load_temporal_markers(proc_dir=str(proc), config_path=str(tmp_path / "nope.yaml"))
 
 
 def test_missing_temporal_markers_fail(tmp_path):
