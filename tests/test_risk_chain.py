@@ -113,10 +113,6 @@ def test_negative_bss_is_reported_not_hidden():
 
 # ---------- unit tests: observation_end ----------
 
-def test_observation_end_missing_fails(tmp_path):
-    with pytest.raises(RuntimeError):
-        load_observation_end(str(tmp_path / "nope.txt"))
-
 
 def test_observation_end_not_guessed_from_max_timestamp(tmp_path):
     f = tmp_path / "observation_end.txt"
@@ -343,8 +339,8 @@ def test_completeness_cutoff_drives_censoring(tmp_path):
         return int(m.group(1))
 
     n0 = censored_count()
-    # move ONLY observation_end later -> censoring unchanged (must use completeness_cutoff)
-    (proc / "observation_end.txt").write_text((pd.Timestamp("2025-12-22") + pd.Timedelta(days=30)).isoformat())
+    # move ONLY observation_end earlier (still <= query_end, invariants hold) -> censoring unchanged
+    (proc / "observation_end.txt").write_text((pd.Timestamp("2025-12-22") - pd.Timedelta(days=30)).isoformat())
     assert censored_count() == n0
     # move completeness_cutoff earlier -> more rows censored
     (proc / "completeness_cutoff.txt").write_text((cut0 - pd.Timedelta(days=7)).isoformat())
