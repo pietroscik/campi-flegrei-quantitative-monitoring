@@ -18,11 +18,16 @@ e il "Data di riferimento" del report generato (ultimo dato effectively processa
 | 4f66ae9 | 2026-12-22 | 2026-12-05 | 17 |
 | 0c52461 | 2026-12-23 | 2026-12-05 | 18 |
 
-**Osservato**: lag 15–23 giorni, mediana ≈ 19 giorni.
+**Osservato**: lag 15–23 giorni, mediana ≈ 19, **massimo 23** (run 2026-12-21).
 
-`completeness_lag_days: 21` e' scelto come estremo superiore osservato (conservativo).
-Non e' una misura assoluta di completezza del catalogo: e' un bound superiore
-dell'errore di censura Based sui dati disponibili nel repo.
+`completeness_lag_days: 23` = massimo osservato nel campione (conservativo rispetto
+al campione stesso). ATTENZIONE: questa misura e' un **proxy di freschezza dei report**
+(data del dayrun − data di riferimento del report), NON una misura diretta del ritardo
+di pubblicazione degli eventi INGV (per quella servirebbe confrontare, per lo stesso
+evento, la data evento con la prima data di effettiva disponibilita' in acquisizione).
+Il cutoff resta quindi una **stima sperimentale**, non una garanzia di completezza.
 
 `completeness_cutoff = query_end - completeness_lag_days` e' il marker usato per la
 censura a destra nelle etichette (vedi `src/evaluation/causal_signals.py`).
+Le invarianti fra i marker sono verificate da `load_temporal_markers()` e da
+`_check_risk_inputs()` in `run_pipeline.py` (fail-closed).

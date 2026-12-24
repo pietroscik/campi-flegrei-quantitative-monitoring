@@ -26,15 +26,18 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
+import yaml  # noqa: E402
+
 from src.evaluation.causal_signals import (  # noqa: E402
     SIGNAL_CONTRACTS,
     align_asof,
     climatology_benchmark,
-    load_completeness_cutoff,
-    load_observation_end,
+    load_temporal_markers,
     purge_main_split,
     purged_time_series_folds,
 )
+
+REPO_LAG_DAYS = yaml.safe_load(open(REPO_ROOT / "config.yaml"))["risk_chain"]["completeness_lag_days"]
 
 MOD_RISK = "src.evaluation.probabilistic_early_warning"
 MOD_CAL = "src.evaluation.final_probability_calibration"
@@ -200,10 +203,10 @@ def _make_synthetic_processed(base: Path, *, with_dl: bool = True,
     })
     unrest.to_csv(proc / "unrest_index.csv", index=False)
 
-    # three distinct temporal markers; completeness_cutoff = grid end - 14d -> last rows censored
+    # three distinct temporal markers; cutoff = grid end - config lag (invariants hold)
     (proc / "query_end.txt").write_text(times[-1].isoformat())
     (proc / "observation_end.txt").write_text(times[-1].isoformat())
-    (proc / "completeness_cutoff.txt").write_text((times[-1] - pd.Timedelta(days=14)).isoformat())
+    (proc / "completeness_cutoff.txt").write_text((times[-1] - pd.Timedelta(days=REPO_LAG_DAYS)).isoformat())
 
     ev_times = pd.date_range(f"{dl_year}-01-03 06:12:33", periods=73, freq="10D")
     mags = [2.0, 1.0, 2.5, 1.2, 3.0, 1.1] * 13
@@ -271,6 +274,45 @@ def test_low_coverage_fails_closed(tmp_path):
     assert not (tmp_path / "data/processed/probabilistic_risk_score.csv").exists()
 
 
+def test_temporal_markers_invariants(tmp_path):
+    proc = tmp_path / "data" / "processed"
+    proc.mkdir(parents=True)
+    qe = pd.Timestamp("2026-12-24T06:00:00")
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("risk_chain:\n  completeness_lag_days: 23\n")
+    def write(oe, cc):
+        (proc / "query_end.txt").write_text(qe.isoformat())
+        (proc / "observation_end.txt").write_text(oe.isoformat())
+        (proc / "completeness_cutoff.txt").write_text(cc.isoformat())
+    # consistent -> ok
+    write(qe, qe - pd.Timedelta(days=23))
+    m = load_temporal_markers(proc_dir=str(proc), config_path=str(cfg))
+    assert m["query_end"] == qe and m["lag_days"] == 23
+    # observation_end > query_end -> fail
+    write(qe + pd.Timedelta(days=1), qe - pd.Timedelta(days=23))
+    with pytest.raises(RuntimeError, match="observation_end"):
+        load_temporal_markers(proc_dir=str(proc), config_path=str(cfg))
+    # cutoff != query_end - lag -> fail
+    write(qe, qe - pd.Timedelta(days=10))
+    with pytest.raises(RuntimeError, match="completeness_cutoff"):
+        load_temporal_markers(proc_dir=str(proc), config_path=str(cfg))
+    # cutoff after query_end (impossible date) -> fail
+    write(qe, qe + pd.Timedelta(days=1))
+    with pytest.raises(RuntimeError, match="impossible|completeness_cutoff"):
+        load_temporal_markers(proc_dir=str(proc), config_path=str(cfg))
+
+
+def test_inconsistent_marker_fails_module(tmp_path):
+    # integration: cutoff incoerente con query_end - lag -> il modulo deve fallire
+    _make_synthetic_processed(tmp_path)
+    proc = tmp_path / "data/processed"
+    qe = pd.Timestamp((proc / "query_end.txt").read_text().strip())
+    (proc / "completeness_cutoff.txt").write_text((qe - pd.Timedelta(days=5)).isoformat())  # lag errato
+    r = _run_module(MOD_RISK, tmp_path)
+    assert r.returncode != 0
+    assert "inconsistent" in r.stderr or "completeness_cutoff" in r.stderr
+
+
 def test_missing_temporal_markers_fail(tmp_path):
     _make_synthetic_processed(tmp_path)
     (tmp_path / "data/processed/completeness_cutoff.txt").unlink()
@@ -290,8 +332,9 @@ def test_completeness_cutoff_drives_censoring(tmp_path):
     import re as _re
     _make_synthetic_processed(tmp_path)
     proc = tmp_path / "data/processed"
-    cut0 = load_completeness_cutoff(str(proc / "completeness_cutoff.txt"))
-    assert cut0 == pd.Timestamp("2025-12-22") - pd.Timedelta(days=14)
+    markers = load_temporal_markers(proc_dir=str(proc), config_path=str(REPO_ROOT / "config.yaml"))
+    assert markers["completeness_cutoff"] == pd.Timestamp("2025-12-22") - pd.Timedelta(days=REPO_LAG_DAYS)
+    cut0 = markers["completeness_cutoff"]
 
     def censored_count():
         r = _run_module(MOD_RISK, tmp_path)

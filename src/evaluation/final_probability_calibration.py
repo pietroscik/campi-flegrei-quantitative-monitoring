@@ -3,7 +3,7 @@ import numpy as np
 from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import brier_score_loss
 
-from src.evaluation.causal_signals import climatology_benchmark, load_completeness_cutoff, purge_main_split
+from src.evaluation.causal_signals import climatology_benchmark, load_temporal_markers, purge_main_split
 
 # =========================
 # LOAD PREDICTIONS (p_event = full model; p_event_oof = out-of-fold on train)
@@ -21,8 +21,9 @@ etas["time"] = pd.to_datetime(etas["time"])
 
 window_days = 7
 horizon = pd.Timedelta(days=window_days)
-completeness_cutoff = load_completeness_cutoff()  # labels complete only up to here
-print(f"completeness_cutoff={completeness_cutoff} (query_end - lag; censoring uses this)")
+markers = load_temporal_markers()  # cross-validated markers
+completeness_cutoff = markers["completeness_cutoff"]
+print(f"completeness_cutoff={completeness_cutoff} (query_end - {markers['lag_days']}d; censoring uses this)")
 
 event_times = etas[etas["magnitude"] >= 1.5]["time"]
 

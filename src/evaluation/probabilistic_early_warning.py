@@ -7,8 +7,7 @@ from src.evaluation.causal_signals import (
     align_asof,
     causal_change_score,
     climatology_benchmark,
-    load_completeness_cutoff,
-    load_observation_end,
+    load_temporal_markers,
     purge_main_split,
     purged_time_series_folds,
 )
@@ -39,10 +38,12 @@ if unrest["unrest_index"].isna().any():
 window_days = 7
 horizon = pd.Timedelta(days=window_days)
 
-observation_end = load_observation_end()          # upper bound of observable time
-completeness_cutoff = load_completeness_cutoff()   # last instant with complete labels
-print(f"observation_end={observation_end} | completeness_cutoff={completeness_cutoff} "
-      f"(query_end - lag; censoring uses completeness_cutoff)")
+markers = load_temporal_markers()  # cross-validated: query_end/observation_end/completeness_cutoff
+observation_end = markers["observation_end"]
+completeness_cutoff = markers["completeness_cutoff"]
+print(f"query_end={markers['query_end']} | observation_end={observation_end} | "
+      f"completeness_cutoff={completeness_cutoff} (query_end - {markers['lag_days']}d lag; "
+      f"censoring uses completeness_cutoff)")
 
 event_times = etas[etas["magnitude"] >= 1.5]["time"]
 

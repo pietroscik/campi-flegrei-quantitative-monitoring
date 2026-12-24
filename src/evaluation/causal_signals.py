@@ -93,6 +93,36 @@ def climatology_benchmark(y_train, y_test, p_test):
             "brier_model": brier_model, "bss": bss}
 
 
+def load_temporal_markers(proc_dir: str = "data/processed", config_path: str = "config.yaml"):
+    """Load and CROSS-VALIDATE the three temporal markers (fail-closed):
+      query_end           = INGV API request end
+      observation_end     = upper bound of observable time (must be <= query_end)
+      completeness_cutoff = query_end - risk_chain.completeness_lag_days (from config)
+    Invariants: observation_end <= query_end; completeness_cutoff == query_end - lag;
+    completeness_cutoff <= query_end. Any violation raises RuntimeError."""
+    import yaml
+    qe = pd.to_datetime(open(f"{proc_dir}/query_end.txt").read().strip())
+    oe = pd.to_datetime(open(f"{proc_dir}/observation_end.txt").read().strip())
+    cc = pd.to_datetime(open(f"{proc_dir}/completeness_cutoff.txt").read().strip())
+    lag_days = 23
+    try:
+        with open(config_path) as f:
+            lag_days = yaml.safe_load(f).get("risk_chain", {}).get("completeness_lag_days", 23)
+    except Exception:
+        pass  # config not readable from cwd (e.g. tests) -> default matches repo config
+    problems = []
+    if oe > qe:
+        problems.append(f"observation_end {oe} > query_end {qe}")
+    if cc > qe:
+        problems.append(f"completeness_cutoff {cc} after query_end {qe} (impossible)")
+    if cc != qe - pd.Timedelta(days=lag_days):
+        problems.append(f"completeness_cutoff {cc} != query_end {qe} - {lag_days}d (config lag)")
+    if problems:
+        raise RuntimeError("Temporal markers inconsistent: " + "; ".join(problems))
+    return {"query_end": qe, "observation_end": oe,
+            "completeness_cutoff": cc, "lag_days": lag_days}
+
+
 def load_observation_end(path: str = "data/processed/observation_end.txt") -> pd.Timestamp:
     """Explicit end of observability = INGV API query end (written at fetch time).
     NOT a completeness guarantee (see observation_end.meta.txt); NOT the max

@@ -68,18 +68,31 @@ def _check_risk_inputs(run_start):
             continue
         if os.path.getmtime(path) < run_start:
             problems.append(f"{path} non fresco (mtime prima dell'avvio del run)")
+    marker_vals = {}
     for path in txt_required:
         if not os.path.exists(path):
-            problems.append(f"{path} mancante (observation_end esplicito richiesto)")
+            problems.append(f"{path} mancante (marker temporali espliciti richiesti)")
             continue
         raw = open(path).read().strip()
         try:
-            pd.to_datetime(raw)
+            marker_vals[path] = pd.to_datetime(raw)
         except Exception:
             problems.append(f"{path} non parseabile come data: {raw!r}")
             continue
         if os.path.getmtime(path) < run_start:
             problems.append(f"{path} non fresco (mtime prima dell'avvio del run)")
+    # invarianti fra i marker: observation_end <= query_end; completeness_cutoff == query_end - lag
+    if len(marker_vals) == 3:
+        qe = marker_vals["data/processed/query_end.txt"]
+        oe = marker_vals["data/processed/observation_end.txt"]
+        cc = marker_vals["data/processed/completeness_cutoff.txt"]
+        lag_days = config.get('risk_chain', {}).get('completeness_lag_days', 23)
+        if oe > qe:
+            problems.append(f"observation_end {oe} > query_end {qe}")
+        if cc > qe:
+            problems.append(f"completeness_cutoff {cc} dopo query_end {qe} (impossibile)")
+        if cc != qe - timedelta(days=lag_days):
+            problems.append(f"completeness_cutoff {cc} != query_end {qe} - {lag_days}d (config lag)")
     if problems:
         raise RuntimeError("Step 9.5 input non validi (fail-closed): " + "; ".join(problems))
 

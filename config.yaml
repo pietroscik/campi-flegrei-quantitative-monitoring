@@ -68,7 +68,8 @@ alerts:
 # reporting del catalogo INGV. Le label possono dirsi complete solo fino a
 # query_end - completeness_lag_days (completeness_cutoff).
 risk_chain:
-  # Latenza di reporting del catalogo INGV: lag OSSERVATO 15-23 giorni (mediana ~19)
-  # nei 12 dayrun 12-12..23-12 (vedi docs/completeness_lag.md). 21 = estremo superiore
-  # osservato (conservativo). Non e' una misura assoluta di completezza.
-  completeness_lag_days: 21
+  # STIMA SPERIMENTALE (proxy), non garanzia di completezza del catalogo INGV:
+  # lag OSSERVATO 15-23 giorni (mediana ~19, MASSIMO 23) nei 12 dayrun 12-12..23-12,
+  # misurati come ritardo tra data del run e "data di riferimento" del report
+  # (vedi docs/completeness_lag.md). 23 = massimo osservato nel campione.
+  completeness_lag_days: 23
