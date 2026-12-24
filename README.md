@@ -1,8 +1,19 @@
 # 🌋 Campi Flegrei Quantitative Monitoring System
 
-> ✅ **Stato**: Production-ready — framework di monitoraggio multivariato (Docker, test, CI); validazione GNSS reale in corso.
+> **Stato**: **research prototype** — see [Scientific status](#scientific-status-research-prototype). Not validated for operational or civil-protection use; official volcanic alerts remain with INGV / Protezione Civile.
 
 > **Nota di consolidamento**: il contenuto unico del progetto gemello `Flegrei_Alert_2026` (script operativi, runbook, report e versioni avanzate di alcuni moduli) è stato migrato in [`legacy-flegrei-alert-2026/`](legacy-flegrei-alert-2026/).
+
+## Scientific status (research prototype)
+
+This repository is a **research prototype**, not a validated predictive or operational alerting system.
+
+- **Verified (software perimeter, audited at SHA `4cee069350e440883028f416aaedbd873b3676e4`, PR #31, 35 tests + green CI)**: fail-closed pipeline step 9.5 (risk-factor chain), causal train/test split with purge, OOF calibration, right-censoring via an explicit experimental `completeness_cutoff`, temporal-marker invariants, per-signal absence contracts, fail-closed config validation.
+- **Partially verified**: calibrated BSS ≈ +0.05 on a **single** 80/20 split — preliminary evidence, not proof of generalization.
+- **To be demonstrated (open, tracked separately)**: causality of the upstream Unrest Index (`src/analysis/multi_signal_model.py`), walk-forward multi-split validation with uncertainty intervals, direct measurement of INGV publication latency (`completeness_lag_days: 23` is a proxy-based experimental estimate, see `docs/completeness_lag.md`).
+- **Not authorized for operational use**: nothing here is an official alert source. For volcanic risk assessment rely on INGV / Protezione Civile.
+
+Full audit trail: `docs/audit_trail_pr31.md`. Change log: `CHANGELOG.md`.
 
 ## Abstract
 
