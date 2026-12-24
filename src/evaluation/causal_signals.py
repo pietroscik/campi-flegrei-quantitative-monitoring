@@ -19,13 +19,25 @@ import numpy as np
 import pandas as pd
 from sklearn.model_selection import TimeSeriesSplit
 
-# Documented per-signal ABSENCE CONTRACT (source of truth, not inferred from values):
-#   "no_event": absence of a signal row means the phenomenon was not flagged -> impute 0 allowed
-#   "unknown":  absence means unknown -> keep missing, never impute
-#   "error":    absence is incompatible with the contract -> raise
+# Documented per-signal ABSENCE CONTRACT (source of truth, not inferred from values).
+# Provenance is verifiable in the generator code:
+#  - dl_anomalies.csv: src/deep_learning_models.py ~L806-809 writes ONE ROW PER DAY with
+#    explicit 0/1 dl_is_anomaly -> a present 0 = "analyzed, no anomaly" (observed zero);
+#    an ABSENT row = day not covered by the DL pass = UNKNOWN (never impute to 0).
+#  - unrest_index.csv: base continuous signal produced by src/analysis/multi_signal_model.py;
+#    must always be present -> error on absence/null.
+# Semantics: "no_event" (absent = phenomenon not flagged; impute 0 only if binary),
+#             "unknown"  (absent = unknown; keep missing + flag, never impute),
+#             "error"    (absent/null = contract violation; raise).
 SIGNAL_CONTRACTS = {
-    "dl_is_anomaly": {"absence_semantics": "no_event"},  # VAE flag: no row in window = no anomaly
-    "unrest_index":  {"absence_semantics": "error"},     # continuous base signal must always exist
+    "dl_is_anomaly": {
+        "absence_semantics": "unknown",
+        "provenance": "src/deep_learning_models.py L795-809: anomaly_df has one row per daily_rate.index day, dl_is_anomaly in {0,1}; absent row = day not covered",
+    },
+    "unrest_index": {
+        "absence_semantics": "error",
+        "provenance": "src/analysis/multi_signal_model.py build_unrest_index(): base signal, must be complete",
+    },
 }
 
 
@@ -34,6 +46,8 @@ def causal_change_score(times, values, z_thresh: float = 2.0) -> pd.Series:
     >= z_thresh. Usa solo dati disponibili a t (no look-ahead)."""
     t = pd.to_datetime(pd.Series(times)).reset_index(drop=True)
     v = pd.Series(np.asarray(values, dtype=float)).reset_index(drop=True)
+    if v.isna().any():
+        raise ValueError("causal_change_score: NaN in values - missing data must not become 'no change' (flag 0)")
     exp_mean = v.expanding().mean().shift(1)
     exp_std = v.expanding().std().shift(1).replace(0, np.nan).fillna(1e-9) + 1e-9
     z = (v - exp_mean) / exp_std
@@ -108,6 +122,8 @@ def load_completeness_cutoff(path: str = "data/processed/completeness_cutoff.txt
 def align_asof(df: pd.DataFrame, signal: pd.DataFrame, on: str, cols: list,
                tolerance: str, min_coverage: float = 0.5, impute_zero: bool = False,
                absence_semantics: str = None):
+    """absence_semantics, if passed, must EQUAL the registry value (binding contract);
+    passing a different value raises. Unknown columns default to 'error'."""
     """Align signal onto df grid (merge_asof backward, within tolerance).
 
     Contract missing != zero:
@@ -130,7 +146,13 @@ def align_asof(df: pd.DataFrame, signal: pd.DataFrame, on: str, cols: list,
 
     cov = {}
     for c in cols:
-        sem = absence_semantics or SIGNAL_CONTRACTS.get(c, {}).get("absence_semantics", "error")
+        reg = SIGNAL_CONTRACTS.get(c)
+        sem = reg["absence_semantics"] if reg else "error"
+        if absence_semantics is not None and absence_semantics != sem:
+            raise RuntimeError(
+                f"Signal '{c}': absence_semantics override not allowed "
+                f"(registry says '{sem}', caller passed '{absence_semantics}')"
+            )
         absent = merged["__present"].isna()
         null_val = merged[c].isna() & merged["__present"].notna()
         merged[f"{c}_missing"] = absent.astype(int)

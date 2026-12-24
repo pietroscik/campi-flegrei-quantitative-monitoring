@@ -26,6 +26,8 @@ etas["time"] = pd.to_datetime(etas["time"])
 dl["time"] = pd.to_datetime(dl["time"])
 
 unrest = unrest.sort_values("time").reset_index(drop=True)
+if unrest["unrest_index"].isna().any():
+    raise RuntimeError("unrest_index has NaN values: contract SIGNAL_CONTRACTS['unrest_index']=error")
 
 # =========================
 # OBSERVATION END (explicit, fail-closed) + LABEL + RIGHT-CENSORING
@@ -57,8 +59,9 @@ print(f"Right-censored rows excluded from fit/metrics: {int(unrest['censored'].s
 # =========================
 
 df, cov_dl = align_asof(unrest, dl, on="time", cols=["dl_is_anomaly"],
-                        tolerance="7D", min_coverage=0.5, impute_zero=True,
-                        absence_semantics="no_event")  # contract: SIGNAL_CONTRACTS["dl_is_anomaly"]
+                        tolerance="7D", min_coverage=0.5)  # semantics from binding SIGNAL_CONTRACTS
+# contract dl_is_anomaly=unknown: absent row = day not covered -> sentinel -1 (NEVER 0), flag kept
+df["dl_is_anomaly"] = df["dl_is_anomaly"].fillna(-1)
 
 # Causal changepoint proxy (expanding window only; no retrospective file)
 df["changepoint"] = causal_change_score(df["time"], df["unrest_index"]).values

@@ -18,11 +18,12 @@ dl = pd.read_csv("data/processed/dl_anomalies.csv")
 # =========================
 
 df, cov_unrest = align_asof(df, unrest, on="time", cols=["unrest_index"],
-                            tolerance="7D", min_coverage=0.999, impute_zero=False,
-                            absence_semantics="error")  # contract: continuous base signal must exist
+                            tolerance="7D", min_coverage=0.999)  # contract error (binding registry)
+if df["unrest_index"].isna().any():
+    raise RuntimeError("unrest_index NaN after alignment: contract error")
 df, cov_dl = align_asof(df, dl, on="time", cols=["dl_is_anomaly"],
-                        tolerance="7D", min_coverage=0.5, impute_zero=True,
-                        absence_semantics="no_event")  # contract: no DL row = no anomaly
+                        tolerance="7D", min_coverage=0.5)  # contract unknown (binding)
+df["dl_is_anomaly"] = df["dl_is_anomaly"].fillna(-1)  # unknown -> sentinel, never 0
 
 # Causal changepoint proxy (expanding window only) - the retrospective
 # changepoint_output.csv is intentionally not used as a signal here.

@@ -165,7 +165,9 @@ def pipeline():
                     "observation_end = query_end (upper bound of observable time, NOT last event ts, NOT completeness).\n"
                     f"completeness_cutoff = query_end - {lag_days}d (risk_chain.completeness_lag_days): "
                     "last instant with sufficiently complete labels; censoring uses THIS.\n"
-                    "INGV reporting latency means true completeness may be earlier; lag is a documented estimate.\n")
+                    "INGV reporting latency means true completeness may be earlier.\n"
+                    f"Lag value justified empirically in docs/completeness_lag.md "
+                    f"(observed 15-23d, median ~19d on dayruns 12-12..23-12); {lag_days}d = upper observed bound.\n")
 
         # 2. CLEANING
         logging.info("Step 2: Cleaning...")

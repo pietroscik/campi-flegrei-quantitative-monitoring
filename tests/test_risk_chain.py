@@ -127,18 +127,16 @@ def test_align_asof_keeps_missing_flag_and_never_silent_zero(tmp_path):
     grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
     sig = pd.DataFrame({"time": pd.to_datetime(["2024-01-02", "2024-01-16", "2024-01-30"]),
                         "flag": [1, 1, 1]})
-    merged, cov = align_asof(grid, sig, on="time", cols=["flag"],
-                             tolerance="7D", min_coverage=0.3, impute_zero=False,
-                             absence_semantics="unknown")  # keep missing, never impute
-    assert cov["flag"] == pytest.approx(0.3)  # coverage per colonna (dict)
-    assert merged["flag"].isna().sum() == 7                      # absent != zero
-    assert merged["flag_missing"].sum() == 7                     # explicit missing flag
+    merged, cov = align_asof(grid, sig.rename(columns={"flag": "dl_is_anomaly"}), on="time",
+                             cols=["dl_is_anomaly"], tolerance="7D", min_coverage=0.3)
+    assert cov["dl_is_anomaly"] == pytest.approx(0.3)  # coverage per colonna (dict)
+    assert merged["dl_is_anomaly"].isna().sum() == 7            # absent != zero
+    assert merged["dl_is_anomaly_missing"].sum() == 7            # explicit missing flag
     # impute_zero only for binary flags, after coverage check; flag column preserved
-    merged2, _ = align_asof(grid, sig, on="time", cols=["flag"],
-                            tolerance="7D", min_coverage=0.3, impute_zero=True,
-                            absence_semantics="no_event")
-    assert merged2["flag"].fillna(-1).isin([0, 1]).all()
-    assert merged2["flag_missing"].sum() == 7
+    # dl_is_anomaly is "unknown" in the registry: impute_zero=True without no_event semantics must raise
+    with pytest.raises(RuntimeError, match="no_event|override"):
+        align_asof(grid, sig.rename(columns={"flag": "dl_is_anomaly"}), on="time",
+                   cols=["dl_is_anomaly"], tolerance="7D", min_coverage=0.3, impute_zero=True)
 
 
 def test_align_asof_low_coverage_raises(tmp_path):
@@ -152,28 +150,37 @@ def test_align_asof_rejects_null_in_present_and_non_binary(tmp_path):
     grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
     # present-but-null value -> must raise, never become zero
     sig_null = pd.DataFrame({"time": pd.to_datetime(["2024-01-02", "2024-01-09"]),
-                             "flag": [1.0, np.nan]})
+                             "dl_is_anomaly": [1.0, np.nan]})
     with pytest.raises(RuntimeError, match="present-but-null|not zero"):
-        align_asof(grid, sig_null, on="time", cols=["flag"], tolerance="7D",
-                   min_coverage=0.1, impute_zero=True, absence_semantics="unknown")
+        align_asof(grid, sig_null, on="time", cols=["dl_is_anomaly"], tolerance="7D",
+                   min_coverage=0.1, impute_zero=True)
     # non-binary column with impute_zero=True -> must raise
-    sig_cont = pd.DataFrame({"time": pd.date_range("2024-01-02", periods=10, freq="7D"),
-                             "val": np.linspace(0.1, 2.0, 10)})
-    with pytest.raises(RuntimeError, match="not binary"):
-        align_asof(grid, sig_cont, on="time", cols=["val"], tolerance="7D",
-                   min_coverage=0.5, impute_zero=True, absence_semantics="no_event")
+    SIGNAL_CONTRACTS["cont_test"] = {"absence_semantics": "no_event", "provenance": "test"}
+    try:
+        sig_cont = pd.DataFrame({"time": pd.date_range("2024-01-02", periods=10, freq="7D"),
+                                 "cont_test": np.linspace(0.1, 2.0, 10)})
+        with pytest.raises(RuntimeError, match="not binary"):
+            align_asof(grid, sig_cont, on="time", cols=["cont_test"], tolerance="7D",
+                       min_coverage=0.5, impute_zero=True)
+    finally:
+        del SIGNAL_CONTRACTS["cont_test"]
 
 
 def test_align_asof_coverage_per_column(tmp_path):
     grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
-    sig = pd.DataFrame({
-        "time": pd.date_range("2024-01-02", periods=10, freq="7D"),
-        "ok": [1] * 10,
-        "bad": [np.nan] * 10,  # present rows but all null -> coverage 0 on this column
-    })
-    with pytest.raises(RuntimeError):
-        align_asof(grid, sig, on="time", cols=["ok", "bad"], tolerance="7D",
-                   min_coverage=0.5, impute_zero=False)
+    SIGNAL_CONTRACTS["ok"] = {"absence_semantics": "unknown", "provenance": "test"}
+    SIGNAL_CONTRACTS["bad"] = {"absence_semantics": "unknown", "provenance": "test"}
+    try:
+        sig = pd.DataFrame({
+            "time": pd.date_range("2024-01-02", periods=10, freq="7D"),
+            "ok": [1.0] * 10,
+            "bad": [np.nan] * 10,  # present rows but all null -> coverage 0 + null-in-present
+        })
+        with pytest.raises(RuntimeError):
+            align_asof(grid, sig, on="time", cols=["ok", "bad"], tolerance="7D",
+                       min_coverage=0.5)
+    finally:
+        del SIGNAL_CONTRACTS["ok"], SIGNAL_CONTRACTS["bad"]
 
 
 
@@ -279,41 +286,73 @@ def test_missing_temporal_markers_fail(tmp_path):
 
 
 def test_completeness_cutoff_drives_censoring(tmp_path):
-    c = load_completeness_cutoff(str(tmp_path / "data/processed/completeness_cutoff.txt")) if False else None
-    # unit: cutoff file drives the censored mask (not the max timestamp)
+    # marker relations + censoring must depend on completeness_cutoff ONLY
+    import re as _re
     _make_synthetic_processed(tmp_path)
-    cut = load_completeness_cutoff(str(tmp_path / "data/processed/completeness_cutoff.txt"))
-    assert cut == pd.Timestamp("2025-12-22") - pd.Timedelta(days=14)
+    proc = tmp_path / "data/processed"
+    cut0 = load_completeness_cutoff(str(proc / "completeness_cutoff.txt"))
+    assert cut0 == pd.Timestamp("2025-12-22") - pd.Timedelta(days=14)
+
+    def censored_count():
+        r = _run_module(MOD_RISK, tmp_path)
+        assert r.returncode == 0, r.stderr
+        m = _re.search(r"Right-censored rows excluded from fit/metrics: (\d+)", r.stdout)
+        return int(m.group(1))
+
+    n0 = censored_count()
+    # move ONLY observation_end later -> censoring unchanged (must use completeness_cutoff)
+    (proc / "observation_end.txt").write_text((pd.Timestamp("2025-12-22") + pd.Timedelta(days=30)).isoformat())
+    assert censored_count() == n0
+    # move completeness_cutoff earlier -> more rows censored
+    (proc / "completeness_cutoff.txt").write_text((cut0 - pd.Timedelta(days=7)).isoformat())
+    assert censored_count() > n0
 
 
 # ---------- absence semantics contract ----------
 
 def test_absence_semantics_error_raises_on_absent(tmp_path):
+    # unrest_index is registered as "error" in SIGNAL_CONTRACTS
     grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
-    sig = pd.DataFrame({"time": pd.to_datetime(["2024-01-02"]), "val": [1.0]})  # 1/10 matched
-    with pytest.raises(RuntimeError, match="absence_semantics=error|contract violation"):
-        align_asof(grid, sig, on="time", cols=["val"], tolerance="7D",
-                   min_coverage=0.05, impute_zero=False, absence_semantics="error")
+    sig = pd.DataFrame({"time": pd.to_datetime(["2024-01-02"]), "unrest_index": [1.0]})  # 1/10 matched
+    with pytest.raises(RuntimeError, match="contract violation"):
+        align_asof(grid, sig, on="time", cols=["unrest_index"], tolerance="7D",
+                   min_coverage=0.05)  # registry semantics=error, no override
+
+
+def test_registry_is_binding_override_raises(tmp_path):
+    # dl_is_anomaly is registered "unknown"; passing "no_event" must raise
+    grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
+    sig = pd.DataFrame({"time": pd.to_datetime(["2024-01-02"]), "dl_is_anomaly": [1.0]})
+    with pytest.raises(RuntimeError, match="override not allowed"):
+        align_asof(grid, sig, on="time", cols=["dl_is_anomaly"], tolerance="7D",
+                   min_coverage=0.05, impute_zero=True, absence_semantics="no_event")
 
 
 def test_absence_semantics_unknown_keeps_missing_never_zero(tmp_path):
+    # dl_is_anomaly: registry says "unknown" (provenance: one row per day in the generator)
+    assert SIGNAL_CONTRACTS["dl_is_anomaly"]["absence_semantics"] == "unknown"
+    assert "deep_learning_models" in SIGNAL_CONTRACTS["dl_is_anomaly"]["provenance"]
     grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
-    sig = pd.DataFrame({"time": pd.to_datetime(["2024-01-02", "2024-01-09"]), "flag": [1.0, 1.0]})
-    merged, cov = align_asof(grid, sig, on="time", cols=["flag"], tolerance="7D",
-                             min_coverage=0.1, impute_zero=False, absence_semantics="unknown")
-    assert merged["flag"].isna().sum() == 8          # absent kept as NaN, NOT zero
-    assert merged["flag_missing"].sum() == 8
-    assert (merged.loc[merged["flag"].notna(), "flag"] == 1).all()
+    sig = pd.DataFrame({"time": pd.to_datetime(["2024-01-02", "2024-01-09"]), "dl_is_anomaly": [1.0, 1.0]})
+    merged, cov = align_asof(grid, sig, on="time", cols=["dl_is_anomaly"], tolerance="7D",
+                             min_coverage=0.1)  # registry semantics=unknown, no override
+    assert merged["dl_is_anomaly"].isna().sum() == 8          # absent kept as NaN, NOT zero
+    assert merged["dl_is_anomaly_missing"].sum() == 8
+    assert (merged.loc[merged["dl_is_anomaly"].notna(), "dl_is_anomaly"] == 1).all()
 
 
 def test_absence_semantics_no_event_imputes_only_binary(tmp_path):
-    grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
-    sig = pd.DataFrame({"time": pd.to_datetime(["2024-01-02", "2024-01-09"]), "flag": [1.0, 0.0]})
-    merged, cov = align_asof(grid, sig, on="time", cols=["flag"], tolerance="7D",
-                             min_coverage=0.1, impute_zero=True, absence_semantics="no_event")
-    assert merged["flag"].isna().sum() == 0           # absent -> 0 per contratto no_event
-    assert merged["flag_missing"].sum() == 8         # flag still records what was absent
-    assert SIGNAL_CONTRACTS["dl_is_anomaly"]["absence_semantics"] == "no_event"
+    # no_event path exists but only for a signal REGISTERED as no_event (monkeypatch a test entry)
+    SIGNAL_CONTRACTS["test_flag"] = {"absence_semantics": "no_event", "provenance": "test"}
+    try:
+        grid = pd.DataFrame({"time": pd.date_range("2024-01-01", periods=10, freq="7D")})
+        sig = pd.DataFrame({"time": pd.to_datetime(["2024-01-02", "2024-01-09"]), "test_flag": [1.0, 0.0]})
+        merged, cov = align_asof(grid, sig, on="time", cols=["test_flag"], tolerance="7D",
+                                 min_coverage=0.1, impute_zero=True)
+        assert merged["test_flag"].isna().sum() == 0       # absent -> 0 per contratto no_event
+        assert merged["test_flag_missing"].sum() == 8     # flag still records what was absent
+    finally:
+        del SIGNAL_CONTRACTS["test_flag"]
 
 
 def test_missing_input_fails_closed(tmp_path):
