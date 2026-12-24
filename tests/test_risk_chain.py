@@ -32,6 +32,7 @@ from src.evaluation.causal_signals import (  # noqa: E402
     SIGNAL_CONTRACTS,
     align_asof,
     climatology_benchmark,
+    load_observation_end,
     load_temporal_markers,
     purge_main_split,
     purged_time_series_folds,
