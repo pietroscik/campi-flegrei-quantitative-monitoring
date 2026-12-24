@@ -334,6 +334,20 @@ def test_pipeline_lag_config_is_mandatory_no_fallback():
     assert isinstance(lag, int) and not isinstance(lag, bool) and lag > 0
 
 
+@pytest.mark.parametrize("bad", [0, -1, 1.5, "23", True])
+def test_temporal_markers_reject_invalid_lag(tmp_path, bad):
+    proc = tmp_path / "data" / "processed"
+    proc.mkdir(parents=True)
+    qe = pd.Timestamp("2026-12-24T06:00:00")
+    (proc / "query_end.txt").write_text(qe.isoformat())
+    (proc / "observation_end.txt").write_text(qe.isoformat())
+    (proc / "completeness_cutoff.txt").write_text((qe - pd.Timedelta(days=23)).isoformat())
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("risk_chain:\n  completeness_lag_days: " + repr(bad) + "\n")
+    with pytest.raises(RuntimeError, match="intero positivo"):
+        load_temporal_markers(proc_dir=str(proc), config_path=str(cfg))
+
+
 def test_missing_temporal_markers_fail(tmp_path):
     _make_synthetic_processed(tmp_path)
     (tmp_path / "data/processed/completeness_cutoff.txt").unlink()

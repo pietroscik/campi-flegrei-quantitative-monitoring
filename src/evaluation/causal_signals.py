@@ -112,6 +112,11 @@ def load_temporal_markers(proc_dir: str = "data/processed", config_path: str = "
             lag_days = yaml.safe_load(f)["risk_chain"]["completeness_lag_days"]
     except Exception as e:
         raise RuntimeError(f"cannot read risk_chain.completeness_lag_days from {config_path}: {e}")
+    # stessa validazione di run_pipeline (fail-closed uniforme): intero positivo, no bool
+    if not isinstance(lag_days, int) or isinstance(lag_days, bool) or lag_days <= 0:
+        raise RuntimeError(
+            f"risk_chain.completeness_lag_days deve essere un intero positivo, trovato: {lag_days!r}"
+        )
     problems = []
     if oe > qe:
         problems.append(f"observation_end {oe} > query_end {qe}")
