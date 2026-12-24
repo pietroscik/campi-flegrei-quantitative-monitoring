@@ -343,7 +343,9 @@ def test_completeness_cutoff_drives_censoring(tmp_path):
     # move ONLY observation_end earlier (still <= query_end, invariants hold) -> censoring unchanged
     (proc / "observation_end.txt").write_text((pd.Timestamp("2025-12-22") - pd.Timedelta(days=30)).isoformat())
     assert censored_count() == n0
-    # move completeness_cutoff earlier -> more rows censored
+    # move query_end AND completeness_cutoff together by -7d (invariants still hold) -> more rows censored
+    qe0 = pd.Timestamp((proc / "query_end.txt").read_text().strip())
+    (proc / "query_end.txt").write_text((qe0 - pd.Timedelta(days=7)).isoformat())
     (proc / "completeness_cutoff.txt").write_text((cut0 - pd.Timedelta(days=7)).isoformat())
     assert censored_count() > n0
 
