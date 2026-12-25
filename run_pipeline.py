@@ -5,6 +5,7 @@ os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
 
 import logging
+import time
 import traceback
 import yaml
 import pandas as pd
@@ -35,8 +36,68 @@ from datetime import datetime, timedelta
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
+def _check_risk_inputs(run_start, lag_days):
+    """Precondizioni fail-closed per lo step 9.5: ogni input deve esistere,
+    essere non vuoto, avere lo schema atteso ed essere fresco (prodotto in questo run)."""
+    required = {
+        "data/processed/unrest_index.csv": ["time", "unrest_index"],
+        "data/processed/etas_output.csv": ["time", "magnitude"],
+        "data/processed/dl_anomalies.csv": ["time", "dl_is_anomaly"],
+        # changepoint_output.csv non e' più input della catena di rischio:
+        # e' retrospettivo (CUSUM/PELT su tutta la serie) e viene sostituito
+        # dal segnale causale in src/evaluation/causal_signals.py
+    }
+    # file testuali con i marker temporali espliciti (scrittura allo step 1)
+    txt_required = {
+        "data/processed/query_end.txt",
+        "data/processed/observation_end.txt",
+        "data/processed/completeness_cutoff.txt",
+    }
+    problems = []
+    for path, cols in required.items():
+        if not os.path.exists(path):
+            problems.append(f"{path} mancante")
+            continue
+        df_in = pd.read_csv(path)
+        if df_in.empty:
+            problems.append(f"{path} vuoto")
+            continue
+        missing_cols = [c for c in cols if c not in df_in.columns]
+        if missing_cols:
+            problems.append(f"{path} colonne mancanti: {missing_cols}")
+            continue
+        if os.path.getmtime(path) < run_start:
+            problems.append(f"{path} non fresco (mtime prima dell'avvio del run)")
+    marker_vals = {}
+    for path in txt_required:
+        if not os.path.exists(path):
+            problems.append(f"{path} mancante (marker temporali espliciti richiesti)")
+            continue
+        raw = open(path).read().strip()
+        try:
+            marker_vals[path] = pd.to_datetime(raw)
+        except Exception:
+            problems.append(f"{path} non parseabile come data: {raw!r}")
+            continue
+        if os.path.getmtime(path) < run_start:
+            problems.append(f"{path} non fresco (mtime prima dell'avvio del run)")
+    # invarianti fra i marker: observation_end <= query_end; completeness_cutoff == query_end - lag
+    if len(marker_vals) == 3:
+        qe = marker_vals["data/processed/query_end.txt"]
+        oe = marker_vals["data/processed/observation_end.txt"]
+        cc = marker_vals["data/processed/completeness_cutoff.txt"]
+        if oe > qe:
+            problems.append(f"observation_end {oe} > query_end {qe}")
+        if cc > qe:
+            problems.append(f"completeness_cutoff {cc} dopo query_end {qe} (impossibile)")
+        if cc != qe - timedelta(days=lag_days):
+            problems.append(f"completeness_cutoff {cc} != query_end {qe} - {lag_days}d (config lag)")
+    if problems:
+        raise RuntimeError("Step 9.5 input non validi (fail-closed): " + "; ".join(problems))
+
 def pipeline():
     logging.info("[PIPELINE START]")
+    run_start = time.time()
 
     # Assicurati che le cartelle di output esistano
     os.makedirs("data/raw", exist_ok=True)
@@ -98,6 +159,36 @@ def pipeline():
 
         save_raw(df)
 
+        # Three distinct temporal markers for the risk chain (written at fetch time):
+        #  query_end            = end of the INGV API request
+        #  observation_end      = upper bound of observable time (API query end; NOT last event ts)
+        #  completeness_cutoff  = query_end - completeness_lag_days: EXPERIMENTAL ESTIMATE
+        #                         (proxy-based, NOT a completeness guarantee) of the last
+        #                         instant with sufficiently complete labels
+        # OBBLIGATORIO e validato: niente fallback. Chiave mancante o non intera positiva -> fail-closed.
+        try:
+            lag_days = config['risk_chain']['completeness_lag_days']
+        except (KeyError, TypeError):
+            raise RuntimeError("config mancante: risk_chain.completeness_lag_days è OBBLIGATORIA (fail-closed, no default)")
+        if not isinstance(lag_days, int) or isinstance(lag_days, bool) or lag_days <= 0:
+            raise RuntimeError(f"risk_chain.completeness_lag_days deve essere un intero positivo, trovato: {lag_days!r}")
+        completeness_cutoff = end - timedelta(days=lag_days)
+        with open("data/processed/query_end.txt", "w") as f:
+            f.write(end.isoformat())
+        with open("data/processed/observation_end.txt", "w") as f:
+            f.write(end.isoformat())
+        with open("data/processed/completeness_cutoff.txt", "w") as f:
+            f.write(completeness_cutoff.isoformat())
+        with open("data/processed/observation_end.meta.txt", "w") as f:
+            f.write("query_end = INGV API request end.\n"
+                    "observation_end = query_end (upper bound of observable time, NOT last event ts, NOT completeness).\n"
+                    f"completeness_cutoff = query_end - {lag_days}d (risk_chain.completeness_lag_days): "
+                    "EXPERIMENTAL ESTIMATE (proxy-based, NOT a completeness guarantee) of the last instant "
+                    "with sufficiently complete labels; censoring uses THIS.\n"
+                    "INGV reporting latency means true completeness may be earlier.\n"
+                    f"Lag value justified empirically in docs/completeness_lag.md "
+                    f"(observed 15-23d, median ~19d on dayruns 12-12..23-12); {lag_days}d = upper observed bound.\n")
+
         # 2. CLEANING
         logging.info("Step 2: Cleaning...")
         clean_df = build_catalog("data/raw/ingv_events.csv")
@@ -140,6 +231,18 @@ def pipeline():
         else:
             logging.warning("Skipping Advanced Modeling due to missing dependencies.")
 
+        # 9.5. RISK FACTORS (probabilistic risk score + operational alert system)
+        # Nota: richiede changepoint_output.csv (step 9), quindi gira dopo il modeling.
+        # Fail-closed: se un input manca o non e' fresco la pipeline fallisce (no output stanti).
+        logging.info("Step 9.5: Risk Factors (probabilistic score & operational alerts)...")
+        _check_risk_inputs(run_start, config['risk_chain']['completeness_lag_days'])  # già validato sopra
+        for mod in [
+            "src.evaluation.probabilistic_early_warning",   # -> probabilistic_risk_score.csv
+            "src.evaluation.final_probability_calibration",  # -> probabilistic_risk_score_calibrated.csv
+            "src.evaluation.operational_alert_system",       # -> operational_alert_system.csv
+        ]:
+            subprocess.run([sys.executable, "-m", mod], check=True)
+
         # 10. VALIDATION
         logging.info("Step 10: Running Validation Engine...")
         # Eseguito come modulo per permettere l'importazione da src.deep_learning_models
@@ -155,6 +258,7 @@ def pipeline():
     except Exception as e:
         logging.error(f"[PIPELINE FAILED] Error: {e}")
         logging.error(traceback.format_exc())
+        raise  # fail-closed: exit code non-zero cosi' CI/workflow rilevano il fallimento
 
 
 if __name__ == "__main__":

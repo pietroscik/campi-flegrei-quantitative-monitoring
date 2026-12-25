@@ -63,3 +63,14 @@ alerts:
   # Worker scheduling
   worker_interval_minutes: 60 # Run analysis every 60 minutes
   days_back: 7                # Analyze last 7 days of data
+
+# Catena dei fattori di rischio (step 9.5). completeness_cutoff = query_end - lag
+# e' una STIMA SPERIMENTALE basata su un proxy di freschezza dei report (voir
+# docs/completeness_lag.md): NON e' una misura diretta della latenza di pubblicazione
+# degli eventi INGV e NON garantisce la completezza delle etichette.
+risk_chain:
+  # STIMA SPERIMENTALE (proxy), non garanzia di completezza del catalogo INGV:
+  # lag OSSERVATO 15-23 giorni (mediana ~19, MASSIMO 23) nei 12 dayrun 12-12..23-12,
+  # misurati come ritardo tra data del run e "data di riferimento" del report
+  # (vedi docs/completeness_lag.md). 23 = massimo osservato nel campione.
+  completeness_lag_days: 23

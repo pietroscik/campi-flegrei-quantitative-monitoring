@@ -23,7 +23,13 @@ jobs:
         run: mkdir -p data/processed
 
       - name: Run pipeline
-        run: python run_pipeline.py
+        run: |
+          python run_pipeline.py 2>&1 | tee pipeline.log
+          # run_pipeline ora rilancia, ma teniamo il check sul log come cintura di sicurezza
+          if grep -q "PIPELINE FAILED" pipeline.log; then
+            echo "::error::Pipeline interna fallita, vedi pipeline.log"
+            exit 1
+          fi
 
       - name: Run tests
         run: pytest tests/
